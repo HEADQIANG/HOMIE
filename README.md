@@ -133,3 +133,14 @@ python legged_gym/legged_gym/scripts/train.py \
   --headless \
   --run_name elf3_homie \
   --rl_device cuda:0
+
+## 推理命令
+cd /home/air/yuelk/HOMIE/HomieRL
+
+python legged_gym/legged_gym/scripts/play.py \
+  --task elf3 \
+  --num_envs 32 \
+  --resume \
+  --load_run Jul08_16-27-50_elf3_homie \
+  --checkpoint 600 \
+  --rl_device cuda:0

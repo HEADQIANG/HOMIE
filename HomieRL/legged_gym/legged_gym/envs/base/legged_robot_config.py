@@ -127,6 +127,10 @@ class LeggedRobotCfg(BaseConfig):
         ankle_joints = []
         knee_names = []
         ankle_sole_distance = 0.0
+        use_virtual_sole_points = False
+        sole_length = 0.0
+        sole_width = 0.0
+        sole_center_offset = [0.0, 0.0, 0.0]
         disable_gravity = False
         collapse_fixed_joints = False # merge bodies connected by fixed joints. Specific fixed joints can be kept by adding " <... dont_collapse="true">
         fix_base_link = False # fixe the base of the robot

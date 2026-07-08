@@ -460,12 +460,21 @@ class env(LeggedRobotCfg.env):
 
 #### `rewards`
 
-第一阶段建议先保守关闭高风险足端多 marker 奖励：
+当前 Elf3 URDF 没有 G1 那类足底多 marker link，因此先从 `l_ankle_x_link` / `r_ankle_x_link`
+的 pose 生成虚拟 sole points，再用小权重打开足端姿态 shaping：
 
 ```python
-feet_ground_parallel = 0.0
-feet_parallel = 0.0
+use_virtual_sole_points = True
+sole_length = 0.24
+sole_width = 0.08
+sole_center_offset = [0.03, 0.0, -0.041]
+
+feet_ground_parallel = -0.05
+feet_parallel = -0.075
 ```
+
+注意：虚拟 sole points 只给 `feet_ground_parallel` / `feet_parallel` 使用，`feet_clearance`
+和 `feet_max_height` 继续使用原始 ankle/foot link 高度，避免改变已有摆腿高度奖励。
 
 其余奖励先保留 G1 大方向，但需要后续针对 Elf3 尺寸重新调：
 

@@ -155,6 +155,10 @@ class Elf3RoughCfg(LeggedRobotCfg):
         self_collisions = 1
         flip_visual_attachments = False
         ankle_sole_distance = 0.02
+        use_virtual_sole_points = True
+        sole_length = 0.24
+        sole_width = 0.08
+        sole_center_offset = [0.03, 0.0, -0.041]
 
     class domain_rand(LeggedRobotCfg.domain_rand):
         use_random = True
@@ -208,8 +212,8 @@ class Elf3RoughCfg(LeggedRobotCfg):
             feet_clearance = -0.25
             feet_distance_lateral = 0.5
             knee_distance_lateral = 1.0
-            feet_ground_parallel = 0.0
-            feet_parallel = 0.0
+            feet_ground_parallel = -0.05
+            feet_parallel = -0.075
             smoothness = -0.05
             joint_power = -2e-5
             feet_stumble = -1.5

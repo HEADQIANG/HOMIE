@@ -46,6 +46,7 @@ from legged_gym import LEGGED_GYM_ROOT_DIR
 from legged_gym.envs.base.base_task import BaseTask
 from legged_gym.utils.math import quat_apply_yaw, wrap_to_pi, torch_rand_sqrt_float
 from legged_gym.utils.helpers import class_to_dict
+from legged_gym.utils.sole_geometry import make_sole_offsets, sole_points_from_link_pose
 from .legged_robot_config import LeggedRobotCfg
 import threading
 import time
@@ -766,6 +767,15 @@ class LeggedRobot(BaseTask):
         self.base_ang_vel = quat_rotate_inverse(self.base_quat, self.root_states[:, 10:13])
         self.projected_gravity = quat_rotate_inverse(self.base_quat, self.gravity_vec)
         self.noise_scale_vec = self._get_noise_scale_vec(self.cfg)
+        if self.cfg.asset.use_virtual_sole_points:
+            self.virtual_sole_offsets = make_sole_offsets(
+                self.cfg.asset.sole_length,
+                self.cfg.asset.sole_width,
+                self.cfg.asset.sole_center_offset,
+                device=self.device,
+            )
+        else:
+            self.virtual_sole_offsets = None
 
         # joint positions offsets and PD gains
         self.default_dof_pos = torch.zeros(self.num_dof, dtype=torch.float, device=self.device, requires_grad=False)
@@ -1049,21 +1059,31 @@ class LeggedRobot(BaseTask):
         self.cfg.domain_rand.push_interval = np.ceil(self.cfg.domain_rand.push_interval_s / self.dt)
         self.cfg.domain_rand.upper_interval = np.ceil(self.cfg.domain_rand.upper_interval_s / self.dt)
 
-    def _get_feet_heights(self, env_ids=None):
-        """ Samples heights of the terrain at required points around each robot.
-            The points are offset by the base's position and rotated by the base's yaw
+    def _get_left_right_foot_points(self):
+        return (
+            self.rigid_body_states[:, self.left_foot_indices, :3].clone(),
+            self.rigid_body_states[:, self.right_foot_indices, :3].clone(),
+        )
 
-        Args:
-            env_ids (List[int], optional): Subset of environments for which to return the heights. Defaults to None.
+    def _get_left_right_virtual_sole_points(self):
+        if self.cfg.asset.use_virtual_sole_points:
+            left_foot_state = self.rigid_body_states[:, self.left_foot_indices[0]]
+            right_foot_state = self.rigid_body_states[:, self.right_foot_indices[0]]
+            return (
+                sole_points_from_link_pose(
+                    left_foot_state[:, :3],
+                    left_foot_state[:, 3:7],
+                    self.virtual_sole_offsets,
+                ),
+                sole_points_from_link_pose(
+                    right_foot_state[:, :3],
+                    right_foot_state[:, 3:7],
+                    self.virtual_sole_offsets,
+                ),
+            )
+        return self._get_left_right_foot_points()
 
-        Raises:
-            NameError: [description]
-
-        Returns:
-            [type]: [description]
-        """
-        left_foot_pos = self.rigid_body_states[:, self.left_foot_indices, :3].clone()
-        right_foot_pos = self.rigid_body_states[:, self.right_foot_indices, :3].clone()
+    def _get_heights_from_foot_points(self, left_foot_pos, right_foot_pos, env_ids=None):
         if self.cfg.terrain.mesh_type == 'plane':
             left_foot_height = torch.mean(left_foot_pos[:, :, 2], dim = -1, keepdim=True)
             left_foot_height_var = torch.var(left_foot_pos[:, :, 2], dim = -1, keepdim=True, unbiased=False)
@@ -1113,6 +1133,26 @@ class LeggedRobot(BaseTask):
         feet_heights_var = torch.cat((torch.var(left_foot_heights, dim=-1, keepdim=True, unbiased=False), torch.var(right_foot_heights, dim=-1, keepdim=True, unbiased=False)), dim=-1)
 
         return torch.clip(feet_heights, min=0.), feet_heights_var
+
+    def _get_feet_heights(self, env_ids=None):
+        """ Samples heights of the terrain at required points around each robot.
+            The points are offset by the base's position and rotated by the base's yaw
+
+        Args:
+            env_ids (List[int], optional): Subset of environments for which to return the heights. Defaults to None.
+
+        Raises:
+            NameError: [description]
+
+        Returns:
+            [type]: [description]
+        """
+        left_foot_pos, right_foot_pos = self._get_left_right_foot_points()
+        return self._get_heights_from_foot_points(left_foot_pos, right_foot_pos, env_ids)
+
+    def _get_virtual_sole_heights(self, env_ids=None):
+        left_foot_pos, right_foot_pos = self._get_left_right_virtual_sole_points()
+        return self._get_heights_from_foot_points(left_foot_pos, right_foot_pos, env_ids)
 
     #------------ reward functions----------------
     def _reward_tracking_x_vel(self):
@@ -1210,16 +1250,24 @@ class LeggedRobot(BaseTask):
         return torch.clamp(knee_lateral_dis - self.cfg.rewards.least_knee_distance_lateral * 2, max=0) + torch.clamp(-knee_lateral_dis + self.cfg.rewards.most_knee_distance_lateral * 2, max=0) * (self.commands[:, 4] >= 0.735)
     
     def _reward_feet_ground_parallel(self):
-        feet_heights, feet_heights_var = self._get_feet_heights()
+        if self.cfg.asset.use_virtual_sole_points:
+            feet_heights, feet_heights_var = self._get_virtual_sole_heights()
+        else:
+            feet_heights, feet_heights_var = self._get_feet_heights()
         continue_contact = (self.feet_air_time >= 3* self.dt) * self.contact_filt
         return torch.sum(feet_heights_var * continue_contact, dim=1)
     
     def _reward_feet_parallel(self):
-        left_foot_pos = self.rigid_body_states[:, self.left_foot_indices[0:3], :3].clone()
-        right_foot_pos = self.rigid_body_states[:, self.right_foot_indices[0:3], :3].clone()
+        if self.cfg.asset.use_virtual_sole_points:
+            left_foot_pos, right_foot_pos = self._get_left_right_virtual_sole_points()
+            contact_gate = torch.all(self.contact_filt, dim=1)
+        else:
+            left_foot_pos = self.rigid_body_states[:, self.left_foot_indices[0:3], :3].clone()
+            right_foot_pos = self.rigid_body_states[:, self.right_foot_indices[0:3], :3].clone()
+            contact_gate = 1.0
         feet_distances = torch.norm(left_foot_pos - right_foot_pos, dim=2)
         feet_distances_var = torch.var(feet_distances, dim=1, unbiased=False)
-        return feet_distances_var * (self.commands[:, 4] >= 0.735)
+        return feet_distances_var * (self.commands[:, 4] >= 0.735) * contact_gate
     
     def _reward_smoothness(self):
         # second order smoothness
