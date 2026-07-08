@@ -1,0 +1,3 @@
+[submodule "bxi_rl_controller_ros2_example"]
+	path = bxi_rl_controller_ros2_example
+	url = https://github.com/bxirobotics/bxi_rl_controller_ros2_example.git

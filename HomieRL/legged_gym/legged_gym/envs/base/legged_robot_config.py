@@ -108,9 +108,25 @@ class LeggedRobotCfg(BaseConfig):
         file = ""
         name = "legged_robot"  # actor name
         foot_name = "None" # name of the feet bodies, used to index body state and contact force tensors
+        left_foot_name = "None"
+        right_foot_name = "None"
         penalize_contacts_on = []
         terminate_after_contacts_on = []
         curriculum_joints = []
+        policy_controlled_joints = []
+        upper_body_link = "torso_link"
+        imu_link = "imu_link"
+        left_hand_link = "left_hand_palm_link"
+        right_hand_link = "right_hand_palm_link"
+        left_leg_joints = []
+        right_leg_joints = []
+        left_hip_joints = []
+        right_hip_joints = []
+        hip_pitch_joints = []
+        knee_joints = []
+        ankle_joints = []
+        knee_names = []
+        ankle_sole_distance = 0.0
         disable_gravity = False
         collapse_fixed_joints = False # merge bodies connected by fixed joints. Specific fixed joints can be kept by adding " <... dont_collapse="true">
         fix_base_link = False # fixe the base of the robot

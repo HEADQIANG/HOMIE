@@ -50,9 +50,12 @@ class HIMRolloutStorage:
         def clear(self):
             self.__init__()
 
-    def __init__(self, num_envs, num_transitions_per_env, obs_shape, privileged_obs_shape, actions_shape, device='cpu'):
+    def __init__(self, num_envs, num_transitions_per_env, obs_shape, privileged_obs_shape, actions_shape, device='cpu', use_flip=True):
         self.device = device
-        num_transitions_per_env *= 2
+        self.use_flip = use_flip
+        self.base_num_transitions_per_env = num_transitions_per_env
+        if self.use_flip:
+            num_transitions_per_env *= 2
         self.obs_shape = obs_shape
         self.privileged_obs_shape = privileged_obs_shape
         self.actions_shape = actions_shape
@@ -101,6 +104,21 @@ class HIMRolloutStorage:
         self.step = 0
 
     def compute_returns(self, last_values, gamma, lam):
+        if not self.use_flip:
+            advantage = 0
+            for step in reversed(range(self.num_transitions_per_env)):
+                if step == self.num_transitions_per_env - 1:
+                    next_values = last_values
+                else:
+                    next_values = self.values[step + 1]
+                next_is_not_terminal = 1.0 - self.dones[step].float()
+                delta = self.rewards[step] + next_is_not_terminal * gamma * next_values - self.values[step]
+                advantage = delta + next_is_not_terminal * gamma * lam * advantage
+                self.returns[step] = advantage + self.values[step]
+            self.advantages = self.returns - self.values
+            self.advantages = (self.advantages - self.advantages.mean()) / (self.advantages.std() + 1e-8)
+            return
+
         num_transitions_per_env = self.num_transitions_per_env // 2
         advantage = 0
         resize = lambda x: x.view(num_transitions_per_env, 2, -1, 1)

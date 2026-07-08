@@ -69,7 +69,7 @@ class HIMPPO:
         self.storage = None # initialized later
         self.optimizer = optim.Adam(self.actor_critic.parameters(), lr=learning_rate)
         self.transition = HIMRolloutStorage.Transition()
-        self.transition_sym = HIMRolloutStorage.Transition()
+        self.transition_sym = HIMRolloutStorage.Transition() if self.use_flip else None
         self.symmetry_scale = symmetry_scale
         # PPO parameters
         self.clip_param = clip_param
@@ -83,7 +83,7 @@ class HIMPPO:
         self.use_clipped_value_loss = use_clipped_value_loss
 
     def init_storage(self, num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape):
-        self.storage = HIMRolloutStorage(num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape, self.device)
+        self.storage = HIMRolloutStorage(num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape, self.device, self.use_flip)
 
     def test_mode(self):
         self.actor_critic.test()
@@ -102,16 +102,17 @@ class HIMPPO:
         self.transition.observations = obs
         self.transition.critic_observations = critic_obs
         
-        obs_sym = self.flip_g1_actor_obs(obs)
-        critic_obs_sym = self.flip_g1_critic_obs(critic_obs)
-        self.transition_sym.actions = self.actor_critic.act(obs_sym).detach()
-        self.transition_sym.values = self.actor_critic.evaluate(critic_obs_sym).detach()
-        self.transition_sym.actions_log_prob = self.actor_critic.get_actions_log_prob(self.transition_sym.actions).detach()
-        self.transition_sym.action_mean = self.actor_critic.action_mean.detach()
-        self.transition_sym.action_sigma = self.actor_critic.action_std.detach()
-        # need to record obs and critic_obs before env.step()
-        self.transition_sym.observations = obs_sym
-        self.transition_sym.critic_observations = critic_obs_sym
+        if self.use_flip:
+            obs_sym = self.flip_g1_actor_obs(obs)
+            critic_obs_sym = self.flip_g1_critic_obs(critic_obs)
+            self.transition_sym.actions = self.actor_critic.act(obs_sym).detach()
+            self.transition_sym.values = self.actor_critic.evaluate(critic_obs_sym).detach()
+            self.transition_sym.actions_log_prob = self.actor_critic.get_actions_log_prob(self.transition_sym.actions).detach()
+            self.transition_sym.action_mean = self.actor_critic.action_mean.detach()
+            self.transition_sym.action_sigma = self.actor_critic.action_std.detach()
+            # need to record obs and critic_obs before env.step()
+            self.transition_sym.observations = obs_sym
+            self.transition_sym.critic_observations = critic_obs_sym
         return self.transition.actions
     
     def process_env_step(self, rewards, dones, infos, next_critic_obs):
@@ -119,19 +120,23 @@ class HIMPPO:
         self.transition.rewards = rewards.clone()
         self.transition.dones = dones
         
-        next_critic_obs_sym = self.flip_g1_critic_obs(next_critic_obs)
-        self.transition_sym.next_critic_observations = next_critic_obs_sym.clone()
-        self.transition_sym.rewards = rewards.clone()
-        self.transition_sym.dones = dones
+        if self.use_flip:
+            next_critic_obs_sym = self.flip_g1_critic_obs(next_critic_obs)
+            self.transition_sym.next_critic_observations = next_critic_obs_sym.clone()
+            self.transition_sym.rewards = rewards.clone()
+            self.transition_sym.dones = dones
         # Bootstrapping on time outs
         if 'time_outs' in infos:
             self.transition.rewards += self.gamma * torch.squeeze(self.transition.values * infos['time_outs'].unsqueeze(1).to(self.device), 1)
-            self.transition_sym.rewards += self.gamma * torch.squeeze(self.transition_sym.values * infos['time_outs'].unsqueeze(1).to(self.device), 1)
+            if self.use_flip:
+                self.transition_sym.rewards += self.gamma * torch.squeeze(self.transition_sym.values * infos['time_outs'].unsqueeze(1).to(self.device), 1)
         # Record the transition
         self.storage.add_transitions(self.transition)
-        self.storage.add_transitions(self.transition_sym)
+        if self.use_flip:
+            self.storage.add_transitions(self.transition_sym)
         self.transition.clear()
-        self.transition_sym.clear()
+        if self.use_flip:
+            self.transition_sym.clear()
         self.actor_critic.reset(dones)
     
     def compute_returns(self, last_critic_obs):

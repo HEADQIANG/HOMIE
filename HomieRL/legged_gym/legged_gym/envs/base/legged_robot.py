@@ -92,6 +92,7 @@ class LeggedRobot(BaseTask):
         self.debug_viz = False
         self.init_done = False
         self._parse_cfg(self.cfg)
+        self.num_lower_dof = self.cfg.env.num_actions
         super().__init__(self.cfg, sim_params, physics_engine, sim_device, headless)
         self.num_one_step_obs = self.cfg.env.num_one_step_observations
         self.num_one_step_privileged_obs = self.cfg.env.num_one_step_privileged_obs
@@ -117,15 +118,20 @@ class LeggedRobot(BaseTask):
         if (self.common_step_counter % self.cfg.domain_rand.upper_interval == 0):
             # (NOTE) implementation of upper-body curriculum
             self.random_upper_ratio = min(self.action_curriculum_ratio, 1.0)
-            uu = torch.rand(self.num_envs, self.num_actions - self.num_lower_dof, device=self.device)
+            uu = torch.rand(self.num_envs, self.num_upper_dof, device=self.device)
             self.random_upper_ratio = -1.0 / (20 * (1-self.random_upper_ratio*0.99))*torch.log(1 - uu + uu * np.exp(-20 * (1-self.random_upper_ratio*0.99)))
-            self.random_joint_ratio = self.random_upper_ratio * torch.rand(self.num_envs, self.num_actions - self.num_lower_dof).to(self.device)
-            rand_pos = torch.rand(self.num_envs, self.num_actions - self.num_lower_dof, device=self.device) - 0.5
-            self.random_upper_actions = ((self.action_min[:, self.num_lower_dof:] * (rand_pos >= 0)) + (self.action_max[:, self.num_lower_dof:] * (rand_pos < 0) ))* self.random_joint_ratio
+            self.random_joint_ratio = self.random_upper_ratio * torch.rand(self.num_envs, self.num_upper_dof).to(self.device)
+            rand_pos = torch.rand(self.num_envs, self.num_upper_dof, device=self.device) - 0.5
+            upper_action_min = self.action_min[:, self.upper_dof_indices]
+            upper_action_max = self.action_max[:, self.upper_dof_indices]
+            self.random_upper_actions = ((upper_action_min * (rand_pos >= 0)) + (upper_action_max * (rand_pos < 0) ))* self.random_joint_ratio
             self.delta_upper_actions = (self.random_upper_actions - self.current_upper_actions) / (self.cfg.domain_rand.upper_interval)
         self.current_upper_actions += self.delta_upper_actions
-        actions = torch.cat((actions, self.current_upper_actions), dim=-1)
-        self.actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
+        self.policy_actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
+        full_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device)
+        full_actions[:, self.lower_dof_indices] = self.policy_actions
+        full_actions[:, self.upper_dof_indices] = self.current_upper_actions
+        self.actions = torch.clip(full_actions, -clip_actions, clip_actions).to(self.device)
         self.origin_actions[:] = self.actions[:]
         self.delayed_actions = self.actions.clone().view(1, self.num_envs, self.num_actions).repeat(self.cfg.control.decimation, 1, 1)
         delay_steps = torch.randint(0, self.cfg.control.decimation, (self.num_envs, 1), device=self.device)
@@ -189,7 +195,7 @@ class LeggedRobot(BaseTask):
         self.feet_max_height = torch.maximum(self.feet_max_height, feet_height)
         
         # compute joint power
-        joint_power = torch.abs(self.torques * self.dof_vel).unsqueeze(1)
+        joint_power = torch.abs(self.applied_torques * self.dof_vel).unsqueeze(1)
         self.joint_powers = torch.cat((self.joint_powers[:, 1:], joint_power), dim=1)
 
         self._post_physics_step_callback()
@@ -204,6 +210,8 @@ class LeggedRobot(BaseTask):
 
         self.last_last_actions[:] = self.last_actions[:]
         self.last_actions[:] = self.actions[:]
+        self.last_last_policy_actions[:] = self.last_policy_actions[:]
+        self.last_policy_actions[:] = self.policy_actions[:]
         self.last_dof_vel[:] = self.dof_vel[:]
         self.last_root_vel[:] = self.root_states[:, 7:13]
         
@@ -253,6 +261,9 @@ class LeggedRobot(BaseTask):
         # reset buffers
         self.last_actions[env_ids] = 0.
         self.last_last_actions[env_ids] = 0.
+        self.policy_actions[env_ids] = 0.
+        self.last_policy_actions[env_ids] = 0.
+        self.last_last_policy_actions[env_ids] = 0.
         self.last_dof_vel[env_ids] = 0.
         self.feet_air_time[env_ids] = 0.
         self.joint_powers[env_ids] = 0.
@@ -321,7 +332,7 @@ class LeggedRobot(BaseTask):
                                     imu_projected_gravity,
                                     (self.dof_pos - self.default_dof_pos) * self.obs_scales.dof_pos,
                                     self.dof_vel * self.obs_scales.dof_vel,
-                                    self.actions[:, :12],
+                                    self.policy_actions,
                                     ),dim=-1)
         current_actor_obs = torch.clone(current_obs)
         if self.add_noise:
@@ -341,7 +352,7 @@ class LeggedRobot(BaseTask):
                                     imu_projected_gravity,
                                     (self.dof_pos - self.default_dof_pos) * self.obs_scales.dof_pos,
                                     self.dof_vel * self.obs_scales.dof_vel,
-                                    self.actions[:, :12],
+                                    self.policy_actions,
                                     ),dim=-1)
 
         # add noise if needed
@@ -550,18 +561,24 @@ class LeggedRobot(BaseTask):
         if control_type=="P":
             torques = self.p_gains * self.Kp_factors * (self.joint_pos_target - self.dof_pos) - self.d_gains * self.Kd_factors * self.dof_vel
             torques = torques + self.actuation_offset + self.joint_injection
-            return torch.clip(torques, -self.torque_limits, self.torque_limits)
+            self.applied_torques = torch.clip(torques, -self.torque_limits, self.torque_limits)
+            return self.applied_torques
         elif control_type=="V":
             torques = self.p_gains*(actions_scaled - self.dof_vel) - self.d_gains*(self.dof_vel - self.last_dof_vel)/self.sim_params.dt
             torques = torques + self.actuation_offset + self.joint_injection
-            return torch.clip(torques, -self.torque_limits, self.torque_limits)
+            self.applied_torques = torch.clip(torques, -self.torque_limits, self.torque_limits)
+            return self.applied_torques
         elif control_type=="M":
             torques = self.p_gains * self.Kp_factors * (
                     self.joint_pos_target - self.dof_pos) - self.d_gains * self.Kd_factors * self.dof_vel
             
             torques = torques + self.actuation_offset + self.joint_injection
             torques = torch.clip(torques, -self.torque_limits, self.torque_limits)
-            return torch.cat((torques[..., :self.num_lower_dof], self.joint_pos_target[..., self.num_lower_dof:]), dim=-1)
+            self.applied_torques = torch.zeros_like(torques)
+            self.applied_torques[:, self.lower_dof_indices] = torques[:, self.lower_dof_indices]
+            control = self.joint_pos_target.clone()
+            control[:, self.lower_dof_indices] = torques[:, self.lower_dof_indices]
+            return control
         
         else:
             raise NameError(f"Unknown controller type: {control_type}")
@@ -619,6 +636,35 @@ class LeggedRobot(BaseTask):
         max_vel = self.cfg.domain_rand.max_push_vel_xy
         self.root_states[:, 7:9] = torch_rand_float(-max_vel, max_vel, (self.num_envs, 2), device=self.device) # lin vel x/y
         self.gym.set_actor_root_state_tensor(self.sim, gymtorch.unwrap_tensor(self.root_states))
+
+    def _init_dof_control_indices(self):
+        policy_joint_names = getattr(self.cfg.asset, "policy_controlled_joints", [])
+        if policy_joint_names:
+            self.lower_dof_indices_list = [self.dof_names.index(name) for name in policy_joint_names]
+        else:
+            self.lower_dof_indices_list = list(range(self.num_lower_dof))
+
+        if len(self.lower_dof_indices_list) != self.num_lower_dof:
+            raise ValueError(
+                f"Expected {self.num_lower_dof} policy-controlled joints, "
+                f"got {len(self.lower_dof_indices_list)}: {self.lower_dof_indices_list}"
+            )
+        if len(set(self.lower_dof_indices_list)) != len(self.lower_dof_indices_list):
+            raise ValueError(f"Duplicate lower DOF indices: {self.lower_dof_indices_list}")
+        if self.num_dof != self.cfg.env.num_dofs:
+            raise ValueError(f"Asset DOF count {self.num_dof} does not match cfg.env.num_dofs {self.cfg.env.num_dofs}")
+
+        lower_set = set(self.lower_dof_indices_list)
+        self.upper_dof_indices_list = [idx for idx in range(self.num_dof) if idx not in lower_set]
+        self.lower_dof_indices = torch.tensor(self.lower_dof_indices_list, dtype=torch.long, device=self.device)
+        self.upper_dof_indices = torch.tensor(self.upper_dof_indices_list, dtype=torch.long, device=self.device)
+        self.num_upper_dof = len(self.upper_dof_indices_list)
+
+    def _lookup_joint_gain(self, joint_name, gain_cfg):
+        for gain_name, gain_value in gain_cfg.items():
+            if gain_name in joint_name:
+                return gain_value
+        return 0.0
 
     def update_command_curriculum(self, env_ids):
         """ Implements a curriculum of increasing commands
@@ -698,10 +744,14 @@ class LeggedRobot(BaseTask):
         self.gravity_vec = to_torch(get_axis_params(-1., self.up_axis_idx), device=self.device).repeat((self.num_envs, 1))
         self.forward_vec = to_torch([1., 0., 0.], device=self.device).repeat((self.num_envs, 1))
         self.torques = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
+        self.applied_torques = torch.zeros_like(self.torques)
         self.p_gains = torch.zeros(self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.d_gains = torch.zeros(self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.origin_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
+        self.policy_actions = torch.zeros(self.num_envs, self.num_lower_dof, dtype=torch.float, device=self.device, requires_grad=False)
+        self.last_policy_actions = torch.zeros_like(self.policy_actions)
+        self.last_last_policy_actions = torch.zeros_like(self.policy_actions)
         self.last_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.last_last_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.last_dof_vel = torch.zeros_like(self.dof_vel)
@@ -724,13 +774,9 @@ class LeggedRobot(BaseTask):
             print(f"Joint {self.gym.find_actor_dof_index(self.envs[0], self.actor_handles[0], name, gymapi.IndexDomain.DOMAIN_ACTOR)}: {name}")
             angle = self.cfg.init_state.default_joint_angles[name]
             self.default_dof_pos[i] = angle
-            found = False
-            for dof_name in self.cfg.control.stiffness.keys():
-                if dof_name in name:
-                    self.p_gains[i] = self.cfg.control.stiffness[dof_name]
-                    self.d_gains[i] = self.cfg.control.damping[dof_name]
-                    found = True
-            if not found:
+            self.p_gains[i] = self._lookup_joint_gain(name, self.cfg.control.stiffness)
+            self.d_gains[i] = self._lookup_joint_gain(name, self.cfg.control.damping)
+            if self.p_gains[i] == 0.0 and self.d_gains[i] == 0.0:
                 self.p_gains[i] = 0.
                 self.d_gains[i] = 0.
                 if self.cfg.control.control_type in ["P", "V"]:
@@ -743,9 +789,9 @@ class LeggedRobot(BaseTask):
         print(f"Action min: {self.action_min}")
         print(f"Action max: {self.action_max}")
         
-        self.random_upper_actions = torch.zeros((self.num_envs, self.num_actions - self.num_lower_dof), device=self.device)
-        self.current_upper_actions = torch.zeros((self.num_envs, self.num_actions - self.num_lower_dof), device=self.device)
-        self.delta_upper_actions = torch.zeros((self.num_envs, 1), device=self.device)
+        self.random_upper_actions = torch.zeros((self.num_envs, self.num_upper_dof), device=self.device)
+        self.current_upper_actions = torch.zeros((self.num_envs, self.num_upper_dof), device=self.device)
+        self.delta_upper_actions = torch.zeros((self.num_envs, self.num_upper_dof), device=self.device)
         #randomize kp, kd, motor strength
         self.Kp_factors = torch.ones(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.Kd_factors = torch.ones(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
@@ -850,6 +896,8 @@ class LeggedRobot(BaseTask):
         self.dof_names = self.gym.get_asset_dof_names(robot_asset)
         self.num_bodies = len(self.body_names)
         self.num_dof = len(self.dof_names)
+        self.num_actions = self.num_dof
+        self._init_dof_control_indices()
         feet_names = [s for s in self.body_names if self.cfg.asset.foot_name in s]
         left_foot_names = [s for s in self.body_names if self.cfg.asset.left_foot_name in s]
         right_foot_names = [s for s in self.body_names if self.cfg.asset.right_foot_name in s]
@@ -884,9 +932,9 @@ class LeggedRobot(BaseTask):
         if self.cfg.domain_rand.randomize_body_displacement:
             self.body_displacement = torch_rand_float(self.cfg.domain_rand.body_displacement_range[0], self.cfg.domain_rand.body_displacement_range[1], (self.num_envs, 3), device=self.device)
         
-        self.torso_body_index = self.body_names.index("torso_link")
-        self.left_hand_index = self.body_names.index("left_hand_palm_link")
-        self.right_hand_index = self.body_names.index("right_hand_palm_link")    
+        self.torso_body_index = self.body_names.index(self.cfg.asset.upper_body_link)
+        self.left_hand_index = self.body_names.index(self.cfg.asset.left_hand_link)
+        self.right_hand_index = self.body_names.index(self.cfg.asset.right_hand_link)
         for i in range(self.num_envs):
             # create env instance
             env_handle = self.gym.create_env(self.sim, env_lower, env_upper, int(np.sqrt(self.num_envs)))
@@ -898,11 +946,11 @@ class LeggedRobot(BaseTask):
             self.gym.set_asset_rigid_shape_properties(robot_asset, rigid_shape_props)
             actor_handle = self.gym.create_actor(env_handle, robot_asset, start_pose, self.cfg.asset.name, i, self.cfg.asset.self_collisions, 0)
             dof_props = self._process_dof_props(dof_props_asset, i)
-            dof_props["driveMode"][12:].fill(gymapi.DOF_MODE_POS)
-            dof_props["stiffness"][12:] = [300., 200., 200., 200., 100.,  20.,  20.,  20., 200., 200., 200., 100.,  20.,  20.,  20.]
-            dof_props["damping"][12:] = [5.0000, 4.0000, 4.0000, 4.0000, 1.0000, 0.5000, 0.5000,
-                                            0.5000, 4.0000, 4.0000, 4.0000, 1.0000, 0.5000, 0.5000, 0.5000]
-        
+            dof_props["driveMode"][self.upper_dof_indices_list].fill(gymapi.DOF_MODE_POS)
+            upper_stiffness = [float(self._lookup_joint_gain(name, self.cfg.control.stiffness)) for name in np.array(self.dof_names)[self.upper_dof_indices_list]]
+            upper_damping = [float(self._lookup_joint_gain(name, self.cfg.control.damping)) for name in np.array(self.dof_names)[self.upper_dof_indices_list]]
+            dof_props["stiffness"][self.upper_dof_indices_list] = upper_stiffness
+            dof_props["damping"][self.upper_dof_indices_list] = upper_damping
         
             self.gym.set_actor_dof_properties(env_handle, actor_handle, dof_props)
             body_props = self.gym.get_actor_rigid_body_properties(env_handle, actor_handle)
@@ -1018,9 +1066,9 @@ class LeggedRobot(BaseTask):
         right_foot_pos = self.rigid_body_states[:, self.right_foot_indices, :3].clone()
         if self.cfg.terrain.mesh_type == 'plane':
             left_foot_height = torch.mean(left_foot_pos[:, :, 2], dim = -1, keepdim=True)
-            left_foot_height_var = torch.var(left_foot_pos[:, :, 2], dim = -1, keepdim=True)
+            left_foot_height_var = torch.var(left_foot_pos[:, :, 2], dim = -1, keepdim=True, unbiased=False)
             right_foot_height = torch.mean(right_foot_pos[:, :, 2], dim = -1, keepdim=True)
-            right_foot_height_var = torch.var(right_foot_pos[:, :, 2], dim = -1, keepdim=True)
+            right_foot_height_var = torch.var(right_foot_pos[:, :, 2], dim = -1, keepdim=True, unbiased=False)
             return torch.cat((left_foot_height, right_foot_height), dim=-1), torch.cat((left_foot_height_var, right_foot_height_var), dim=-1)
         elif self.cfg.terrain.mesh_type == 'none':
             raise NameError("Can't measure height with terrain mesh type 'none'")
@@ -1062,7 +1110,7 @@ class LeggedRobot(BaseTask):
         right_foot_heights =  right_foot_pos[:, :, 2] - right_heights
 
         feet_heights = torch.cat((torch.mean(left_foot_heights, dim=-1, keepdim=True), torch.mean(right_foot_heights, dim=-1, keepdim=True)), dim=-1)
-        feet_heights_var = torch.cat((torch.var(left_foot_heights, dim=-1, keepdim=True), torch.var(right_foot_heights, dim=-1, keepdim=True)), dim=-1)
+        feet_heights_var = torch.cat((torch.var(left_foot_heights, dim=-1, keepdim=True, unbiased=False), torch.var(right_foot_heights, dim=-1, keepdim=True, unbiased=False)), dim=-1)
 
         return torch.clip(feet_heights, min=0.), feet_heights_var
 
@@ -1096,7 +1144,7 @@ class LeggedRobot(BaseTask):
     
     def _reward_action_rate(self):
         # Penalize changes in actions
-        return torch.sum(torch.square(self.last_actions - self.actions), dim=1)
+        return torch.sum(torch.square(self.last_policy_actions - self.policy_actions), dim=1)
     
     def _reward_tracking_base_height(self):
         base_height_l = self.root_states[:, 2] - self.feet_pos[:, 0, 2]
@@ -1124,8 +1172,8 @@ class LeggedRobot(BaseTask):
     
     def _reward_dof_pos_limits(self):
         # Penalize dof positions too close to the limit
-        out_of_limits = -(self.dof_pos - self.dof_pos_limits[:, 0])[:, :self.num_actions].clip(max=0.) # lower limit
-        out_of_limits += (self.dof_pos - self.dof_pos_limits[:, 1])[:, :self.num_actions].clip(min=0.)
+        out_of_limits = -(self.dof_pos - self.dof_pos_limits[:, 0])[:, self.lower_dof_indices].clip(max=0.) # lower limit
+        out_of_limits += (self.dof_pos - self.dof_pos_limits[:, 1])[:, self.lower_dof_indices].clip(min=0.)
         return torch.sum(out_of_limits, dim=1)
     
     def _reward_feet_air_time(self):
@@ -1170,16 +1218,16 @@ class LeggedRobot(BaseTask):
         left_foot_pos = self.rigid_body_states[:, self.left_foot_indices[0:3], :3].clone()
         right_foot_pos = self.rigid_body_states[:, self.right_foot_indices[0:3], :3].clone()
         feet_distances = torch.norm(left_foot_pos - right_foot_pos, dim=2)
-        feet_distances_var = torch.var(feet_distances, dim=1)
+        feet_distances_var = torch.var(feet_distances, dim=1, unbiased=False)
         return feet_distances_var * (self.commands[:, 4] >= 0.735)
     
     def _reward_smoothness(self):
         # second order smoothness
-        return torch.sum(torch.square(self.actions - self.last_actions - self.last_actions + self.last_last_actions), dim=1)
+        return torch.sum(torch.square(self.policy_actions - self.last_policy_actions - self.last_policy_actions + self.last_last_policy_actions), dim=1)
     
     def _reward_joint_power(self):
         #Penalize high power
-        return torch.sum(torch.abs(self.dof_vel) * torch.abs(self.torques), dim=1) / torch.clip(torch.sum(torch.square(self.commands[:, 0:2]), dim=-1) + 0.2 * torch.square(self.commands[:, 2]), min=0.1)
+        return torch.sum(torch.abs(self.dof_vel[:, self.lower_dof_indices]) * torch.abs(self.applied_torques[:, self.lower_dof_indices]), dim=1) / torch.clip(torch.sum(torch.square(self.commands[:, 0:2]), dim=-1) + 0.2 * torch.square(self.commands[:, 2]), min=0.1)
 
     def _reward_feet_stumble(self):
         # Penalize feet hitting vertical surfaces
@@ -1187,20 +1235,21 @@ class LeggedRobot(BaseTask):
         
     def _reward_torques(self):
         # Penalize torques
-        return torch.sum(torch.square((self.torques / self.p_gains.unsqueeze(0))[:, :self.num_lower_dof]), dim=1)
+        lower_gains = torch.clip(self.p_gains[self.lower_dof_indices].unsqueeze(0), min=1e-6)
+        return torch.sum(torch.square(self.applied_torques[:, self.lower_dof_indices] / lower_gains), dim=1)
 
     def _reward_dof_vel(self):
         # Penalize dof velocities
-        return torch.sum(torch.square(self.dof_vel[:, :self.num_lower_dof]), dim=1)
+        return torch.sum(torch.square(self.dof_vel[:, self.lower_dof_indices]), dim=1)
     
     def _reward_dof_vel_limits(self):
         # Penalize dof velocities too close to the limit
         # clip to max error = 1 rad/s per joint to avoid huge penalties
-        return torch.sum((torch.abs(self.dof_vel) - self.dof_vel_limits*self.cfg.rewards.soft_dof_vel_limit)[:, :self.num_lower_dof].clip(min=0.), dim=1)
+        return torch.sum((torch.abs(self.dof_vel) - self.dof_vel_limits*self.cfg.rewards.soft_dof_vel_limit)[:, self.lower_dof_indices].clip(min=0.), dim=1)
 
     def _reward_torque_limits(self):
         # penalize torques too close to the limit
-        return torch.sum((torch.abs(self.torques) - self.torque_limits*self.cfg.rewards.soft_torque_limit)[:, :self.num_lower_dof].clip(min=0.), dim=1)
+        return torch.sum((torch.abs(self.applied_torques) - self.torque_limits*self.cfg.rewards.soft_torque_limit)[:, self.lower_dof_indices].clip(min=0.), dim=1)
     
     def _reward_no_fly(self):
         contacts = self.contact_forces[:, self.feet_indices, 2] > 0.5
@@ -1210,7 +1259,7 @@ class LeggedRobot(BaseTask):
         return rew_no_fly
     
     def _reward_joint_tracking_error(self):
-        return torch.sum(torch.square(self.joint_pos_target[:, :self.num_lower_dof] - self.dof_pos[:, :self.num_lower_dof]), dim=-1)
+        return torch.sum(torch.square(self.joint_pos_target[:, self.lower_dof_indices] - self.dof_pos[:, self.lower_dof_indices]), dim=-1)
     
     def _reward_feet_slip(self): 
         # Penalize feet slipping
@@ -1227,8 +1276,11 @@ class LeggedRobot(BaseTask):
         return torch.sum(feet_contact_momentum_z, dim=1)
     
     def _reward_action_vanish(self):
-        upper_error = torch.clip(self.origin_actions[:, :self.num_lower_dof] - self.action_max[:, :self.num_lower_dof], min=0)
-        lower_error = torch.clip(self.action_min[:, :self.num_lower_dof] - self.origin_actions[:, :self.num_lower_dof], min=0)
+        lower_origin_actions = self.origin_actions[:, self.lower_dof_indices]
+        lower_action_max = self.action_max[:, self.lower_dof_indices]
+        lower_action_min = self.action_min[:, self.lower_dof_indices]
+        upper_error = torch.clip(lower_origin_actions - lower_action_max, min=0)
+        lower_error = torch.clip(lower_action_min - lower_origin_actions, min=0)
         return torch.sum(upper_error + lower_error, dim=-1)
     
     def _reward_stand_still(self):
