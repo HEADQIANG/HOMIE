@@ -59,6 +59,8 @@ outputs/
 # other
 *.egg-info
 __pycache__
+.matplotlib/
+.torch_extensions/
 
 wandb/
 *.pt

@@ -152,7 +152,7 @@ class Elf3RoughCfg(LeggedRobotCfg):
             "r_knee_y_link",
             "r_hip_y_link",
         ]
-        self_collision = 1
+        self_collisions = 1
         flip_visual_attachments = False
         ankle_sole_distance = 0.02
 
@@ -285,5 +285,5 @@ class Elf3RoughCfgPPO(LeggedRobotCfgPPO):
         run_name = ""
         experiment_name = "elf3_homie"
         wandb_project = ""
-        logger = "wandb"
+        logger = "tensorboard"
         wandb_user = ""

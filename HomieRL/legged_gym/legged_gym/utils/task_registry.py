@@ -143,13 +143,22 @@ class TaskRegistry():
         else:
             log_dir = os.path.join(log_root, datetime.now().strftime('%b%d_%H-%M-%S') + '_' + train_cfg.runner.run_name)
         
+        resume = train_cfg.runner.resume
+        resume_path = train_cfg.runner.resume_path
+        if resume:
+            if resume_path is None:
+                if log_root is None:
+                    raise ValueError("Cannot resume from log_root=None without setting runner.resume_path")
+                resume_path = get_load_path(
+                    log_root,
+                    load_run=train_cfg.runner.load_run,
+                    checkpoint=train_cfg.runner.checkpoint,
+                )
+            train_cfg.runner.resume_path = resume_path
+
         train_cfg_dict = class_to_dict(train_cfg)
         runner = HIMOnPolicyRunner(env, train_cfg_dict, log_dir, device=args.rl_device)
-        #save resume path before creating a new log_dir
-        resume = args.resume
         if resume:
-            # load previously trained model
-            resume_path = "./example_model.pt"
             print(f"Loading model from: {resume_path}")
             runner.load(resume_path)
         return runner, train_cfg

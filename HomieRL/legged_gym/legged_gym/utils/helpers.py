@@ -180,10 +180,12 @@ def get_args():
     #     args.sim_device += f":{args.sim_device_id}"
     return args
 
-def export_policy_as_jit(actor_critic, path):
+def export_policy_as_jit(actor_critic, path, env_cfg=None):
     if hasattr(actor_critic, 'estimator'):
+        if env_cfg is None:
+            raise ValueError("env_cfg is required to export HIM policies")
         # assumes LSTM: TODO add GRU
-        exporter = PolicyExporterHIM(actor_critic)
+        exporter = PolicyExporterHIM(actor_critic, env_cfg.env.num_one_step_observations)
         exporter.export(path)
     else: 
         os.makedirs(path, exist_ok=True)
@@ -193,17 +195,23 @@ def export_policy_as_jit(actor_critic, path):
         traced_script_module.save(path)
 
 class PolicyExporterHIM(torch.nn.Module):
-    def __init__(self, actor_critic):
+    def __init__(self, actor_critic, num_one_step_observations):
         super().__init__()
         self.actor = copy.deepcopy(actor_critic.actor)
         self.estimator = copy.deepcopy(actor_critic.estimator.encoder)
+        self.num_one_step_observations = num_one_step_observations
 
     def forward(self, obs_history):
         parts = self.estimator(obs_history)
         vel, z = parts[..., :3], parts[..., 3:]
         z = F.normalize(z, dim=-1, p=2.0)
         
-        return self.actor(torch.cat((obs_history[:, -76:], vel, z), dim=1))
+        return self.actor(
+            torch.cat(
+                (obs_history[:, -self.num_one_step_observations:], vel, z),
+                dim=1,
+            )
+        )
 
     def export(self, path):
         os.makedirs(path, exist_ok=True)

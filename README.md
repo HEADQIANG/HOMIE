@@ -122,3 +122,14 @@ All code of HOMIE is under the <a rel="license" href="http://creativecommons.org
 - [Unitree SDK2](https://github.com/leggedrobotics/rsl_rl): We use `Unitree SDK2` library to control the robot.
 - [HomunCulus](https://github.com/nepyope/Project-Homunculus): Our glove design refers to the principle of `HomunCulus` such as using `Hall sensors`.
 # HOMIE
+
+## 训练命令
+conda activate homie
+cd /home/air/yuelk/HOMIE/HomieRL
+
+python legged_gym/legged_gym/scripts/train.py \
+  --task elf3 \
+  --num_envs 4096 \
+  --headless \
+  --run_name elf3_homie \
+  --rl_device cuda:0
