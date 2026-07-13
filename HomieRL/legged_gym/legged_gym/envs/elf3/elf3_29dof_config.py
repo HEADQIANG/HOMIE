@@ -276,9 +276,77 @@ class Elf3RoughCfg(LeggedRobotCfg):
 
 class Elf3RoughCfgPPO(LeggedRobotCfgPPO):
     class algorithm(LeggedRobotCfgPPO.algorithm):
-        use_flip = False
+        use_flip = True
         entropy_coef = 0.01
-        symmetry_scale = 0.0
+        symmetry_scale = 1.0
+        mirror = {
+            "dof_mirror_indices": [
+                0,
+                1,
+                2,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                22,
+                23,
+                24,
+                25,
+                26,
+                27,
+                28,
+                15,
+                16,
+                17,
+                18,
+                19,
+                20,
+                21,
+            ],
+            "dof_mirror_signs": [
+                1,
+                -1,
+                -1,
+                1,
+                -1,
+                -1,
+                1,
+                1,
+                -1,
+                1,
+                -1,
+                -1,
+                1,
+                1,
+                -1,
+                1,
+                -1,
+                -1,
+                1,
+                -1,
+                1,
+                -1,
+                1,
+                -1,
+                -1,
+                1,
+                -1,
+                1,
+                -1,
+            ],
+            "action_mirror_indices": [6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5],
+            "action_mirror_signs": [1, -1, -1, 1, 1, -1, 1, -1, -1, 1, 1, -1],
+            "obs_mirror_signs": [1, -1, -1, 1, -1, 1, -1, 1, -1, 1],
+            "critic_tail_mirror_signs": [1, -1, 1],
+        }
 
     class runner(LeggedRobotCfgPPO.runner):
         policy_class_name = "HIMActorCritic"

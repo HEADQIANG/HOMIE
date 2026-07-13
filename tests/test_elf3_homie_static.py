@@ -11,6 +11,8 @@ LEGGED_GYM = ROOT / "HomieRL" / "legged_gym"
 RSL_RL = ROOT / "HomieRL" / "rsl_rl"
 ELF3_URDF = LEGGED_GYM / "resources" / "robots" / "elf3_description" / "urdf" / "elf3.urdf"
 ELF3_CFG = LEGGED_GYM / "legged_gym" / "envs" / "elf3" / "elf3_29dof_config.py"
+if str(RSL_RL) not in sys.path:
+    sys.path.insert(0, str(RSL_RL))
 
 ELF3_JOINTS = [
     "waist_y_joint",
@@ -46,6 +48,70 @@ ELF3_JOINTS = [
 
 POLICY_JOINTS = ELF3_JOINTS[3:15]
 UPPER_INDICES = [0, 1, 2, *range(15, 29)]
+ELF3_DOF_MIRROR_INDICES = [
+    0,
+    1,
+    2,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+]
+ELF3_DOF_MIRROR_SIGNS = [
+    1,
+    -1,
+    -1,
+    1,
+    -1,
+    -1,
+    1,
+    1,
+    -1,
+    1,
+    -1,
+    -1,
+    1,
+    1,
+    -1,
+    1,
+    -1,
+    -1,
+    1,
+    -1,
+    1,
+    -1,
+    1,
+    -1,
+    -1,
+    1,
+    -1,
+    1,
+    -1,
+]
+ELF3_ACTION_MIRROR_INDICES = [6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5]
+ELF3_ACTION_MIRROR_SIGNS = [1, -1, -1, 1, 1, -1, 1, -1, -1, 1, 1, -1]
 
 
 def _active_joint_names(urdf_path):
@@ -149,12 +215,19 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     assert asset["imu_link"] == "imu_link"
     assert asset["left_hand_link"] == "l_wrist_z_link"
     assert asset["right_hand_link"] == "r_wrist_z_link"
-    assert cfg["rewards"]["scales"]["feet_ground_parallel"] == 0.0
-    assert cfg["rewards"]["scales"]["feet_parallel"] == 0.0
+    assert cfg["rewards"]["scales"]["feet_ground_parallel"] == -0.05
+    assert cfg["rewards"]["scales"]["feet_parallel"] == -0.075
 
     ppo = _load_class_attrs(ELF3_CFG, "Elf3RoughCfgPPO")
-    assert ppo["algorithm"]["use_flip"] is False
-    assert ppo["algorithm"]["symmetry_scale"] == 0.0
+    assert ppo["algorithm"]["use_flip"] is True
+    assert ppo["algorithm"]["symmetry_scale"] == 1.0
+    mirror = ppo["algorithm"]["mirror"]
+    assert mirror["dof_mirror_indices"] == ELF3_DOF_MIRROR_INDICES
+    assert mirror["dof_mirror_signs"] == ELF3_DOF_MIRROR_SIGNS
+    assert mirror["action_mirror_indices"] == ELF3_ACTION_MIRROR_INDICES
+    assert mirror["action_mirror_signs"] == ELF3_ACTION_MIRROR_SIGNS
+    assert mirror["obs_mirror_signs"] == [1, -1, -1, 1, -1, 1, -1, 1, -1, 1]
+    assert mirror["critic_tail_mirror_signs"] == [1, -1, 1]
 
 
 def test_elf3_task_is_registered_without_replacing_g1():
@@ -194,7 +267,73 @@ def test_elf3_policy_action_scatter_targets_only_leg_dofs():
     assert full_actions[0, 2].item() == -2.0
 
 
-def test_him_ppo_use_flip_false_does_not_call_g1_flip_paths():
+def test_elf3_mirror_transform_double_flip_restores_obs_and_actions():
+    from rsl_rl.algorithms.him_ppo import MirrorTransform
+
+    mirror = MirrorTransform(
+        {
+            "dof_mirror_indices": ELF3_DOF_MIRROR_INDICES,
+            "dof_mirror_signs": ELF3_DOF_MIRROR_SIGNS,
+            "action_mirror_indices": ELF3_ACTION_MIRROR_INDICES,
+            "action_mirror_signs": ELF3_ACTION_MIRROR_SIGNS,
+            "obs_mirror_signs": [1, -1, -1, 1, -1, 1, -1, 1, -1, 1],
+            "critic_tail_mirror_signs": [1, -1, 1],
+        },
+        num_one_step_obs=80,
+        num_one_step_critic_obs=83,
+        actor_history_length=6,
+        critic_history_length=1,
+        device="cpu",
+    )
+    actor_obs = torch.arange(2 * 480, dtype=torch.float).view(2, 480)
+    critic_obs = torch.arange(2 * 83, dtype=torch.float).view(2, 83)
+    actions = torch.arange(2 * 12, dtype=torch.float).view(2, 12)
+
+    assert torch.equal(mirror.flip_actor_obs(mirror.flip_actor_obs(actor_obs)), actor_obs)
+    assert torch.equal(mirror.flip_critic_obs(mirror.flip_critic_obs(critic_obs)), critic_obs)
+    assert torch.equal(mirror.flip_actions(mirror.flip_actions(actions)), actions)
+
+
+def test_elf3_mirror_transform_maps_one_step_layout_with_expected_signs():
+    from rsl_rl.algorithms.him_ppo import MirrorTransform
+
+    mirror = MirrorTransform(
+        {
+            "dof_mirror_indices": ELF3_DOF_MIRROR_INDICES,
+            "dof_mirror_signs": ELF3_DOF_MIRROR_SIGNS,
+            "action_mirror_indices": ELF3_ACTION_MIRROR_INDICES,
+            "action_mirror_signs": ELF3_ACTION_MIRROR_SIGNS,
+            "obs_mirror_signs": [1, -1, -1, 1, -1, 1, -1, 1, -1, 1],
+            "critic_tail_mirror_signs": [1, -1, 1],
+        },
+        num_one_step_obs=80,
+        num_one_step_critic_obs=83,
+        actor_history_length=1,
+        critic_history_length=1,
+        device="cpu",
+    )
+    one_step = torch.arange(80, dtype=torch.float).unsqueeze(0)
+    flipped = mirror.flip_actor_obs(one_step)
+    expected = torch.zeros_like(one_step)
+    obs_signs = torch.tensor([1, -1, -1, 1, -1, 1, -1, 1, -1, 1], dtype=torch.float)
+    dof_indices = torch.tensor(ELF3_DOF_MIRROR_INDICES)
+    dof_signs = torch.tensor(ELF3_DOF_MIRROR_SIGNS, dtype=torch.float)
+    action_indices = torch.tensor(ELF3_ACTION_MIRROR_INDICES)
+    action_signs = torch.tensor(ELF3_ACTION_MIRROR_SIGNS, dtype=torch.float)
+
+    expected[:, :10] = one_step[:, :10] * obs_signs
+    expected[:, 10:39] = one_step[:, 10 + dof_indices] * dof_signs
+    expected[:, 39:68] = one_step[:, 39 + dof_indices] * dof_signs
+    expected[:, 68:80] = one_step[:, 68 + action_indices] * action_signs
+
+    assert torch.equal(flipped, expected)
+
+    actions = torch.arange(12, dtype=torch.float).unsqueeze(0)
+    expected_actions = actions[:, action_indices] * action_signs
+    assert torch.equal(mirror.flip_actions(actions), expected_actions)
+
+
+def test_him_ppo_uses_config_driven_flip_facade_and_keeps_storage_gated():
     ppo_path = RSL_RL / "rsl_rl" / "algorithms" / "him_ppo.py"
     storage_path = RSL_RL / "rsl_rl" / "storage" / "him_rollout_storage.py"
     ppo_source = ppo_path.read_text()
@@ -202,8 +341,13 @@ def test_him_ppo_use_flip_false_does_not_call_g1_flip_paths():
 
     act_source = _find_class_source(ppo_path, "HIMPPO")
     assert "self.transition_sym = HIMRolloutStorage.Transition() if self.use_flip else None" in act_source
-    assert "if self.use_flip:\n            obs_sym = self.flip_g1_actor_obs(obs)" in ppo_source
-    assert "if self.use_flip:\n            next_critic_obs_sym = self.flip_g1_critic_obs(next_critic_obs)" in ppo_source
+    assert "obs_sym = self.flip_actor_obs(obs)" in ppo_source
+    assert "critic_obs_sym = self.flip_critic_obs(critic_obs)" in ppo_source
+    assert "next_critic_obs_sym = self.flip_critic_obs(next_critic_obs)" in ppo_source
+    assert "self.flip_actions(self.actor_critic.act_inference(obs_batch))" in ppo_source
+    assert "def flip_g1_actor_obs" in ppo_source
+    assert "def flip_g1_critic_obs" in ppo_source
+    assert "def flip_g1_actions" in ppo_source
     assert "HIMRolloutStorage(num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape, self.device, self.use_flip)" in ppo_source
     assert "def __init__(self, num_envs, num_transitions_per_env, obs_shape, privileged_obs_shape, actions_shape, device='cpu', use_flip=True)" in storage_source
     assert "if not self.use_flip:" in storage_source

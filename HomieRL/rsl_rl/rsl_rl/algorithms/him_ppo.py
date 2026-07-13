@@ -35,6 +35,106 @@ import torch.optim as optim
 from rsl_rl.modules import HIMActorCritic
 from rsl_rl.storage import HIMRolloutStorage
 
+class MirrorTransform:
+    def __init__(
+            self,
+            mirror,
+            num_one_step_obs,
+            num_one_step_critic_obs,
+            actor_history_length,
+            critic_history_length,
+            device='cpu',
+            ):
+        self.num_one_step_obs = num_one_step_obs
+        self.num_one_step_critic_obs = num_one_step_critic_obs
+        self.actor_history_length = actor_history_length
+        self.critic_history_length = critic_history_length
+        self.device = device
+
+        self.dof_mirror_indices = torch.tensor(mirror["dof_mirror_indices"], dtype=torch.long, device=device)
+        self.dof_mirror_signs = torch.tensor(mirror["dof_mirror_signs"], dtype=torch.float, device=device)
+        self.action_mirror_indices = torch.tensor(mirror["action_mirror_indices"], dtype=torch.long, device=device)
+        self.action_mirror_signs = torch.tensor(mirror["action_mirror_signs"], dtype=torch.float, device=device)
+        self.obs_mirror_signs = torch.tensor(
+            mirror.get("obs_mirror_signs", [1, -1, -1, 1, -1, 1, -1, 1, -1, 1]),
+            dtype=torch.float,
+            device=device,
+        )
+        critic_tail_len = num_one_step_critic_obs - num_one_step_obs
+        self.critic_tail_mirror_signs = torch.tensor(
+            mirror.get("critic_tail_mirror_signs", [1] * critic_tail_len),
+            dtype=torch.float,
+            device=device,
+        )
+
+        self.num_dofs = len(self.dof_mirror_indices)
+        self.num_policy_actions = len(self.action_mirror_indices)
+        expected_obs_size = 10 + 2 * self.num_dofs + self.num_policy_actions
+        if num_one_step_obs != expected_obs_size:
+            raise ValueError(
+                f"Mirror spec expects one-step obs size {expected_obs_size}, "
+                f"got {num_one_step_obs}"
+            )
+        if len(self.dof_mirror_signs) != self.num_dofs:
+            raise ValueError("dof_mirror_indices and dof_mirror_signs must have the same length")
+        if len(self.action_mirror_signs) != self.num_policy_actions:
+            raise ValueError("action_mirror_indices and action_mirror_signs must have the same length")
+        if len(self.obs_mirror_signs) != 10:
+            raise ValueError("obs_mirror_signs must contain 10 signs")
+        if len(self.critic_tail_mirror_signs) != critic_tail_len:
+            raise ValueError("critic_tail_mirror_signs must match critic-only observation length")
+
+    def flip_actor_obs(self, obs):
+        proprioceptive_obs_length = self.num_one_step_obs * self.actor_history_length
+        obs_history = torch.clone(obs[:, :proprioceptive_obs_length])
+        obs_history = obs_history.view(-1, self.actor_history_length, self.num_one_step_obs)
+        flipped_obs = self._flip_actor_steps(obs_history)
+        flipped_obs = flipped_obs.view(-1, proprioceptive_obs_length)
+        if obs.shape[1] > proprioceptive_obs_length:
+            flipped_obs = torch.cat((flipped_obs, obs[:, proprioceptive_obs_length:]), dim=-1)
+        return flipped_obs.detach()
+
+    def flip_critic_obs(self, critic_obs):
+        proprioceptive_obs_length = self.num_one_step_critic_obs * self.critic_history_length
+        obs_history = torch.clone(critic_obs[:, :proprioceptive_obs_length])
+        obs_history = obs_history.view(-1, self.critic_history_length, self.num_one_step_critic_obs)
+        flipped_obs = self._flip_critic_steps(obs_history)
+        flipped_obs = flipped_obs.view(-1, proprioceptive_obs_length)
+        if critic_obs.shape[1] > proprioceptive_obs_length:
+            flipped_obs = torch.cat((flipped_obs, critic_obs[:, proprioceptive_obs_length:]), dim=-1)
+        return flipped_obs.detach()
+
+    def flip_actions(self, actions):
+        action_indices = self.action_mirror_indices.to(actions.device)
+        action_signs = self.action_mirror_signs.to(actions.device)
+        return (actions[:, action_indices] * action_signs).detach()
+
+    def _flip_actor_steps(self, obs_history):
+        device = obs_history.device
+        dof_indices = self.dof_mirror_indices.to(device)
+        dof_signs = self.dof_mirror_signs.to(device)
+        action_indices = self.action_mirror_indices.to(device)
+        action_signs = self.action_mirror_signs.to(device)
+        obs_signs = self.obs_mirror_signs.to(device)
+
+        flipped_obs = torch.zeros_like(obs_history)
+        dof_pos_start = 10
+        dof_vel_start = dof_pos_start + self.num_dofs
+        action_start = dof_vel_start + self.num_dofs
+        flipped_obs[:, :, :10] = obs_history[:, :, :10] * obs_signs
+        flipped_obs[:, :, dof_pos_start:dof_vel_start] = obs_history[:, :, dof_pos_start + dof_indices] * dof_signs
+        flipped_obs[:, :, dof_vel_start:action_start] = obs_history[:, :, dof_vel_start + dof_indices] * dof_signs
+        flipped_obs[:, :, action_start:self.num_one_step_obs] = obs_history[:, :, action_start + action_indices] * action_signs
+        return flipped_obs
+
+    def _flip_critic_steps(self, obs_history):
+        flipped_obs = torch.zeros_like(obs_history)
+        flipped_obs[:, :, :self.num_one_step_obs] = self._flip_actor_steps(obs_history[:, :, :self.num_one_step_obs])
+        if self.num_one_step_critic_obs > self.num_one_step_obs:
+            critic_tail_signs = self.critic_tail_mirror_signs.to(obs_history.device)
+            flipped_obs[:, :, self.num_one_step_obs:] = obs_history[:, :, self.num_one_step_obs:] * critic_tail_signs
+        return flipped_obs
+
 class HIMPPO:
     actor_critic: HIMActorCritic
     def __init__(self,
@@ -54,6 +154,7 @@ class HIMPPO:
                  desired_kl=0.01,
                  device='cpu',
                  symmetry_scale=1e-3,
+                 mirror=None,
                  ):
 
         self.device = device
@@ -66,6 +167,16 @@ class HIMPPO:
         # PPO components
         self.actor_critic = actor_critic
         self.actor_critic.to(self.device)
+        self.mirror_transform = None
+        if mirror is not None:
+            self.mirror_transform = MirrorTransform(
+                mirror,
+                self.actor_critic.num_one_step_obs,
+                self.actor_critic.num_one_step_critic_obs,
+                self.actor_critic.actor_history_length,
+                self.actor_critic.critic_history_length,
+                device=self.device,
+            )
         self.storage = None # initialized later
         self.optimizer = optim.Adam(self.actor_critic.parameters(), lr=learning_rate)
         self.transition = HIMRolloutStorage.Transition()
@@ -103,8 +214,8 @@ class HIMPPO:
         self.transition.critic_observations = critic_obs
         
         if self.use_flip:
-            obs_sym = self.flip_g1_actor_obs(obs)
-            critic_obs_sym = self.flip_g1_critic_obs(critic_obs)
+            obs_sym = self.flip_actor_obs(obs)
+            critic_obs_sym = self.flip_critic_obs(critic_obs)
             self.transition_sym.actions = self.actor_critic.act(obs_sym).detach()
             self.transition_sym.values = self.actor_critic.evaluate(critic_obs_sym).detach()
             self.transition_sym.actions_log_prob = self.actor_critic.get_actions_log_prob(self.transition_sym.actions).detach()
@@ -121,7 +232,7 @@ class HIMPPO:
         self.transition.dones = dones
         
         if self.use_flip:
-            next_critic_obs_sym = self.flip_g1_critic_obs(next_critic_obs)
+            next_critic_obs_sym = self.flip_critic_obs(next_critic_obs)
             self.transition_sym.next_critic_observations = next_critic_obs_sym.clone()
             self.transition_sym.rewards = rewards.clone()
             self.transition_sym.dones = dones
@@ -179,8 +290,8 @@ class HIMPPO:
 
                 #Estimator Update
                 if self.use_flip:
-                    flipped_obs_batch = self.flip_g1_actor_obs(obs_batch)
-                    flipped_next_critic_obs_batch = self.flip_g1_critic_obs(next_critic_obs_batch)
+                    flipped_obs_batch = self.flip_actor_obs(obs_batch)
+                    flipped_next_critic_obs_batch = self.flip_critic_obs(next_critic_obs_batch)
                     estimator_update_obs_batch =  torch.cat((obs_batch, flipped_obs_batch), dim=0)
                     estimator_update_next_critic_obs_batch = torch.cat((next_critic_obs_batch, flipped_next_critic_obs_batch), dim=0)
                 else:
@@ -204,8 +315,8 @@ class HIMPPO:
                     value_loss = (returns_batch - value_batch).pow(2).mean()
                     
                 if self.use_flip:
-                    flipped_critic_obs_batch = self.flip_g1_critic_obs(critic_obs_batch)
-                    actor_sym_loss = self.symmetry_scale * torch.mean(torch.sum(torch.square(self.actor_critic.act_inference(flipped_obs_batch) - self.flip_g1_actions(self.actor_critic.act_inference(obs_batch))), dim=-1))
+                    flipped_critic_obs_batch = self.flip_critic_obs(critic_obs_batch)
+                    actor_sym_loss = self.symmetry_scale * torch.mean(torch.sum(torch.square(self.actor_critic.act_inference(flipped_obs_batch) - self.flip_actions(self.actor_critic.act_inference(obs_batch))), dim=-1))
                     critic_sym_loss = self.symmetry_scale * torch.mean(torch.square(self.actor_critic.evaluate(flipped_critic_obs_batch) - self.actor_critic.evaluate(critic_obs_batch).detach()))
                     loss = surrogate_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_batch.mean() + actor_sym_loss + critic_sym_loss
                 else:
@@ -239,6 +350,21 @@ class HIMPPO:
             return mean_value_loss, mean_surrogate_loss, mean_estimation_loss, mean_swap_loss, mean_actor_sym_loss, mean_critic_sym_loss
         else:
             return mean_value_loss, mean_surrogate_loss, estimation_loss, swap_loss, 0, 0
+
+    def flip_actor_obs(self, obs):
+        if self.mirror_transform is not None:
+            return self.mirror_transform.flip_actor_obs(obs)
+        return self.flip_g1_actor_obs(obs)
+
+    def flip_critic_obs(self, critic_obs):
+        if self.mirror_transform is not None:
+            return self.mirror_transform.flip_critic_obs(critic_obs)
+        return self.flip_g1_critic_obs(critic_obs)
+
+    def flip_actions(self, actions):
+        if self.mirror_transform is not None:
+            return self.mirror_transform.flip_actions(actions)
+        return self.flip_g1_actions(actions)
     
     def flip_g1_actor_obs(self, obs):
         proprioceptive_obs = torch.clone(obs[:, :self.actor_critic.num_one_step_obs * self.actor_critic.actor_history_length])
