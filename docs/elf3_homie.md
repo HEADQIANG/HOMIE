@@ -8,7 +8,7 @@
 
 - policy 只输出并控制 **12 个腿部关节**；
 - 腰部和双臂作为上半身 DOF，由默认姿态、position target 或 HOMIE 原有 upper-body curriculum 管理；
-- 新增独立 `elf3` task，不破坏现有 `g1` task；
+- 独立 `elf3` task 与现有 `g1` task 并存；
 - BXI 源模型保持原始 29 DOF 顺序；HomieRL 训练副本将 `waist_x_joint` 固定为 0 rad，按剩余相对顺序导入 28 个 active DOF；
 - 通过显式 `lower_dof_indices` / `upper_dof_indices` 映射解决 HOMIE 现有 “前 12 个 DOF 是腿” 的 G1 假设。
 
@@ -269,7 +269,7 @@ feet_parallel = 0.0
 
 #### 目标
 
-新增独立 `elf3` task，训练命令可使用：
+独立 `elf3` task 已注册，训练命令可使用：
 
 ```bash
 python legged_gym/legged_gym/scripts/train.py --task elf3 --num_envs 4096 --headless --run_name elf3_homie
@@ -1165,7 +1165,7 @@ output shape: [batch, 12]
 
 规避：
 
-- 必须实现 `lower_dof_indices`；
+- 必须保持已实现的 `lower_dof_indices` joint-name 映射；
 - 禁止在 Elf3 路径使用 `[:12]` 表示腿；
 - 做 one-hot action 映射测试。
 
@@ -1207,13 +1207,13 @@ output shape: [batch, 12]
 - 新增 `applied_torques`；
 - reward 中涉及 torque/power 的项只使用真实 lower torque，或明确处理 full-body。
 
-### 风险 6：导出仍使用 456 输入
+### 风险 6：导出维度退化为 task-specific 常量
 
-原因：JIT/ONNX 导出硬编码 `76` 和 `76*6`。
+原因：当前 JIT exporter 从 task config 接收单步 observation 宽度，ONNX exporter 从 `env_cfg.env.num_observations` 推导 history 输入宽度。如果后续重新引入 `76` 或 `76 * 6` 这类 task-specific 常量，Elf3 导出会回归到 shape mismatch。
 
 规避：
 
-- exporter 从 cfg/model 读取单步 obs 和 history obs；
+- 保持 exporter 从 task config 读取单步 obs 和 history obs；
 - ONNX 输入验收必须是 468。
 
 ### 风险 7：训练和部署默认姿态不一致
@@ -1238,9 +1238,13 @@ output shape: [batch, 12]
 
 ---
 
-## 7. 推荐执行顺序
+## 7. 已完成实施记录与剩余工作
 
-1. **写入本文档并确认方案**。
+### 7.1 已完成的历史实施顺序
+
+以下资产、task/config、DOF 映射、symmetry 和动态导出工作已完成：
+
+1. 写入迁移方案文档。
 2. 新增 Elf3 资产目录，复制 `elf3.urdf` 与 `meshes/`。
 3. 新增 `elf3_29dof_config.py` 和 task 注册。
 4. 在 `LeggedRobot` 中实现 `lower_dof_indices` / `upper_dof_indices`。
@@ -1248,15 +1252,20 @@ output shape: [batch, 12]
 6. 改 G1 body/link 硬编码为 config-driven。
 7. 改 observation last action 和相关 noise vector。
 8. 改 reward 中所有 lower 前缀切片。
-9. 关闭/gate G1 symmetry。
-10. 修 JIT/ONNX 导出维度。
-11. 做 URDF 静态验证和 Isaac Gym 最小 smoke test。
-12. 做 one-hot action 映射验证。
-13. 小规模短训 `num_envs=64`。
-14. Viewer 检查站立和步态。
-15. 扩大训练规模。
-16. 训练稳定后，再做 MuJoCo 和 BXI ROS2 部署 adapter。
-17. 最后做 G1 回归测试，确认原任务未破坏。
+9. 实现 `use_flip` gate 和 config-driven Elf3 `MirrorTransform`，保留 G1 fallback。
+10. 使 JIT/ONNX exporter 从 task config 推导输入维度。
+
+### 7.2 剩余验证与部署工作
+
+以下项目按实际训练和部署进度执行或复核，不是尚未实现的基础代码清单：
+
+1. 做 URDF 静态验证和 Isaac Gym 最小 smoke test。
+2. 做 one-hot action 映射验证。
+3. 小规模短训 `num_envs=64`。
+4. Viewer 检查站立和步态。
+5. 扩大训练规模。
+6. 训练稳定后，再做 MuJoCo 和 BXI ROS2 部署 adapter。
+7. 持续做 G1 回归测试，确认原任务未破坏。
 
 ---
 
@@ -1283,7 +1292,7 @@ output shape: [batch, 12]
 
 第一版跑通后，可继续做：
 
-1. Elf3 专用 symmetry/mirror。
+1. Elf3 `MirrorTransform` 在完整训练和部署流程中的 runtime 验证、`symmetry_scale` 调优和持续回归测试。
 2. Elf3 足底 fixed marker 和更准确的 foot reward。
 3. 腰部是否纳入 policy，从 12 维腿 policy 扩展到 15 维腰+腿 policy。
 4. 上身 curriculum 分级：固定手臂、随机手臂、随机腰+手臂。
