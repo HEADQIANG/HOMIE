@@ -4,15 +4,15 @@
 
 当前 HOMIE 训练链路以 Unitree G1 为默认机器人：`g1` task 通过 G1 URDF、G1 关节命名、G1 足端/IMU/body 名称、G1 观测维度、G1 symmetry/mirror 映射和 G1 部署脚本组成完整闭环。
 
-本计划目标是使用 [bxi_rl_controller_ros2_example/resources/elf3_dof29_hand/urdf/elf3.urdf](../bxi_rl_controller_ros2_example/resources/elf3_dof29_hand/urdf/elf3.urdf) 作为训练机器人资产，替换 HOMIE 中的 G1 训练对象，但**保持 HOMIE 风格**：
+本计划以 [bxi_rl_controller_ros2_example/resources/elf3_dof29_hand/urdf/elf3.urdf](../bxi_rl_controller_ros2_example/resources/elf3_dof29_hand/urdf/elf3.urdf) 作为 BXI 源模型，将其复制到 HomieRL 资产目录后替换 G1 训练对象，但**保持 HOMIE 风格**：
 
 - policy 只输出并控制 **12 个腿部关节**；
 - 腰部和双臂作为上半身 DOF，由默认姿态、position target 或 HOMIE 原有 upper-body curriculum 管理；
 - 新增独立 `elf3` task，不破坏现有 `g1` task；
-- 保留 BXI/Elf3 原始 29 DOF 顺序，不重排 URDF；
+- BXI 源模型保持原始 29 DOF 顺序；HomieRL 训练副本将 `waist_x_joint` 固定为 0 rad，按剩余相对顺序导入 28 个 active DOF；
 - 通过显式 `lower_dof_indices` / `upper_dof_indices` 映射解决 HOMIE 现有 “前 12 个 DOF 是腿” 的 G1 假设。
 
-> 核心判断：这不是简单把 `asset.file` 从 G1 URDF 改为 Elf3 URDF。Elf3 原始 DOF 顺序是 `腰 3 + 左腿 6 + 右腿 6 + 左臂 7 + 右臂 7`，而 HOMIE 当前大量代码默认 `前 12 个 DOF = 双腿`。如果只改配置，policy 会错误控制腰部和半条腿。
+> 核心判断：这不是简单把 `asset.file` 从 G1 URDF 改为 Elf3 URDF。BXI 源模型顺序是 `腰 3 + 左腿 6 + 右腿 6 + 左臂 7 + 右臂 7`；HomieRL 将腰 roll 固定后的 active 顺序是 `腰 2 + 左腿 6 + 右腿 6 + 左臂 7 + 右臂 7`。HOMIE 当前大量代码默认 `前 12 个 DOF = 双腿`，如果只改配置，policy 仍会错误控制腰部和半条腿。
 
 ---
 
@@ -20,7 +20,7 @@
 
 采用以下路线：
 
-> **新增 `elf3` task + 保留 Elf3/BXI 原始 joint order + 在 HOMIE 环境层引入显式腿部/上身 DOF 映射 + 初期关闭 G1 symmetry + 训练先跑通，部署后单独适配 BXI ROS2。**
+> **新增 `elf3` task + 保留 BXI 源模型的 29-joint 顺序 + HomieRL Isaac Gym 副本固定腰 roll 并按 28-active-DOF 顺序训练 + 在 HOMIE 环境层引入显式腿部/上身 DOF 映射 + 初期关闭 G1 symmetry + 训练先跑通，部署后单独适配 BXI ROS2。**
 
 不推荐的路线：
 
@@ -34,53 +34,56 @@
 
 ### 2.1 目标 URDF
 
-目标资产：
+源资产：
 
 ```text
 bxi_rl_controller_ros2_example/resources/elf3_dof29_hand/urdf/elf3.urdf
 ```
 
-目标模型是 `elf3_dof29_hand`：
+该路径下的 `elf3_dof29_hand` 是 BXI 源模型：
 
 - 活动 DOF：29 个 revolute joints；
 - `hand` 版本只是左右末端 mesh 改为 `l_hand.STL` / `r_hand.STL`，不是灵巧手模型，不增加手指 DOF；
 - 头部关节在 `dof29` 版本中是 fixed，不参与训练动作维度。
 
-### 2.2 Elf3 29 DOF 原始顺序
+HomieRL 训练使用复制后的 [HomieRL/legged_gym/resources/robots/elf3_description/urdf/elf3.urdf](../HomieRL/legged_gym/resources/robots/elf3_description/urdf/elf3.urdf)。该副本将 `waist_x_joint` 固定为 `0` rad，因此 Isaac Gym 导入 **28 个 active revolute joints**。`waist_x_joint` 仍作为 fixed joint 保留在 URDF 树中，但不再占用 HomieRL DOF index。
 
-Elf3/BXI 原始顺序必须作为训练、导出、部署的统一基准：
+`isaaclab_ext` 中的 Isaac Lab 资产副本保持原始 29 DOF，不在本次 HomieRL 变更范围内。
+
+### 2.2 HomieRL Elf3 28 active DOF 顺序
+
+HomieRL 依照 BXI 原始相对顺序导入下列 28 个 active DOF；原始 index 1 的 `waist_x_joint` 是 0 rad fixed joint，不出现在 active 表中：
 
 | index | joint name | 分组 | policy 控制 |
 |---:|---|---|---|
 | 0 | `waist_y_joint` | 腰 | 否 |
-| 1 | `waist_x_joint` | 腰 | 否 |
-| 2 | `waist_z_joint` | 腰 | 否 |
-| 3 | `l_hip_y_joint` | 左腿 | 是 |
-| 4 | `l_hip_x_joint` | 左腿 | 是 |
-| 5 | `l_hip_z_joint` | 左腿 | 是 |
-| 6 | `l_knee_y_joint` | 左腿 | 是 |
-| 7 | `l_ankle_y_joint` | 左腿 | 是 |
-| 8 | `l_ankle_x_joint` | 左腿 | 是 |
-| 9 | `r_hip_y_joint` | 右腿 | 是 |
-| 10 | `r_hip_x_joint` | 右腿 | 是 |
-| 11 | `r_hip_z_joint` | 右腿 | 是 |
-| 12 | `r_knee_y_joint` | 右腿 | 是 |
-| 13 | `r_ankle_y_joint` | 右腿 | 是 |
-| 14 | `r_ankle_x_joint` | 右腿 | 是 |
-| 15 | `l_shoulder_y_joint` | 左臂 | 否 |
-| 16 | `l_shoulder_x_joint` | 左臂 | 否 |
-| 17 | `l_shoulder_z_joint` | 左臂 | 否 |
-| 18 | `l_elbow_y_joint` | 左臂 | 否 |
-| 19 | `l_wrist_x_joint` | 左臂 | 否 |
-| 20 | `l_wrist_y_joint` | 左臂 | 否 |
-| 21 | `l_wrist_z_joint` | 左臂 | 否 |
-| 22 | `r_shoulder_y_joint` | 右臂 | 否 |
-| 23 | `r_shoulder_x_joint` | 右臂 | 否 |
-| 24 | `r_shoulder_z_joint` | 右臂 | 否 |
-| 25 | `r_elbow_y_joint` | 右臂 | 否 |
-| 26 | `r_wrist_x_joint` | 右臂 | 否 |
-| 27 | `r_wrist_y_joint` | 右臂 | 否 |
-| 28 | `r_wrist_z_joint` | 右臂 | 否 |
+| 1 | `waist_z_joint` | 腰 | 否 |
+| 2 | `l_hip_y_joint` | 左腿 | 是 |
+| 3 | `l_hip_x_joint` | 左腿 | 是 |
+| 4 | `l_hip_z_joint` | 左腿 | 是 |
+| 5 | `l_knee_y_joint` | 左腿 | 是 |
+| 6 | `l_ankle_y_joint` | 左腿 | 是 |
+| 7 | `l_ankle_x_joint` | 左腿 | 是 |
+| 8 | `r_hip_y_joint` | 右腿 | 是 |
+| 9 | `r_hip_x_joint` | 右腿 | 是 |
+| 10 | `r_hip_z_joint` | 右腿 | 是 |
+| 11 | `r_knee_y_joint` | 右腿 | 是 |
+| 12 | `r_ankle_y_joint` | 右腿 | 是 |
+| 13 | `r_ankle_x_joint` | 右腿 | 是 |
+| 14 | `l_shoulder_y_joint` | 左臂 | 否 |
+| 15 | `l_shoulder_x_joint` | 左臂 | 否 |
+| 16 | `l_shoulder_z_joint` | 左臂 | 否 |
+| 17 | `l_elbow_y_joint` | 左臂 | 否 |
+| 18 | `l_wrist_x_joint` | 左臂 | 否 |
+| 19 | `l_wrist_y_joint` | 左臂 | 否 |
+| 20 | `l_wrist_z_joint` | 左臂 | 否 |
+| 21 | `r_shoulder_y_joint` | 右臂 | 否 |
+| 22 | `r_shoulder_x_joint` | 右臂 | 否 |
+| 23 | `r_shoulder_z_joint` | 右臂 | 否 |
+| 24 | `r_elbow_y_joint` | 右臂 | 否 |
+| 25 | `r_wrist_x_joint` | 右臂 | 否 |
+| 26 | `r_wrist_y_joint` | 右臂 | 否 |
+| 27 | `r_wrist_z_joint` | 右臂 | 否 |
 
 因此配置中应显式定义：
 
@@ -96,8 +99,8 @@ policy_controlled_joints = [
 运行时根据 `self.dof_names` 生成：
 
 ```python
-lower_dof_indices = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-upper_dof_indices = [0, 1, 2, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+lower_dof_indices = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+upper_dof_indices = [0, 1, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
 ```
 
 ### 2.3 训练维度
@@ -105,14 +108,14 @@ upper_dof_indices = [0, 1, 2, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27
 保持 HOMIE 风格，只控制腿部 12 维：
 
 ```python
-num_dofs = 29              # Elf3 全部 active DOF
+num_dofs = 28              # HomieRL Elf3 全部 active DOF
 num_actions = 12           # policy 输出维度，也就是腿部 action 维度
-num_one_step_observations = 2 * 29 + 10 + 12  # 80
+num_one_step_observations = 2 * 28 + 10 + 12  # 78
 num_actor_history = 6
-num_observations = 80 * 6  # 480
-num_one_step_privileged_obs = 80 + 3  # 83
+num_observations = 78 * 6  # 468
+num_one_step_privileged_obs = 78 + 3  # 81
 num_critic_history = 1
-num_privileged_obs = 83
+num_privileged_obs = 81
 ```
 
 这里需要特别注意 HOMIE 当前命名比较混乱：
@@ -123,11 +126,15 @@ num_privileged_obs = 83
 Elf3 下应始终保持：
 
 ```python
-cfg.env.num_dofs == 29
+cfg.env.num_dofs == 28
 cfg.env.num_actions == 12
 ```
 
-不要把二者都设成 12，也不要把二者都设成 29。
+不要把二者都设成 12，也不要把二者都设成 28。
+
+### 2.4 Checkpoint 兼容性
+
+旧的 HomieRL Elf3 29-DOF checkpoint **不能直接加载**。固定 `waist_x_joint` 后，actor history 输入从 `480` 变为 `468`，estimator 的单步输入从 `80` 变为 `78`，对应网络层的参数 shape 已变化。需要重新训练 28-DOF 模型，不应将旧 checkpoint 视为可恢复训练的兼容输入。
 
 ---
 
@@ -149,6 +156,8 @@ cfg.env.num_actions == 12
 HomieRL/legged_gym/legged_gym/envs/elf3/__init__.py
 HomieRL/legged_gym/legged_gym/envs/elf3/elf3_29dof_config.py
 ```
+
+`elf3_29dof_config.py` 是已有历史文件名；其 HomieRL 训练合约中 `env.num_dofs` 现为 28，不应从文件名推断 active DOF 数量。
 
 ### 3.2 环境核心逻辑
 
@@ -172,7 +181,7 @@ HomieRL/legged_gym/legged_gym/envs/elf3/elf3_29dof_config.py
   - `PolicyExporterHIM.forward()` 当前有 `76` 的 G1 单步 obs 硬编码。
 
 - [HomieRL/legged_gym/legged_gym/scripts/export_onnx.py](../HomieRL/legged_gym/legged_gym/scripts/export_onnx.py)
-  - 当前 dummy input 使用 `76 * 6`，Elf3 应为 `80 * 6 = 480` 或从配置自动推导。
+  - 当前 dummy input 使用 `76 * 6`，HomieRL Elf3 应为 `78 * 6 = 468` 或从配置自动推导。
 
 ### 3.4 BXI/Elf3 参考
 
@@ -227,7 +236,7 @@ Elf3 URDF 中 mesh 使用相对路径：
 ./meshes/xxx.STL
 ```
 
-因此复制时必须保持 `elf3.urdf` 与 `meshes/` 的相对关系。
+因此复制时必须保持 `elf3.urdf` 与 `meshes/` 的相对关系。只在 HomieRL Isaac Gym 副本中将 `waist_x_joint` 从 revolute 改为 fixed，并保持 `origin rpy="0 0 0"`；不修改 BXI 源 URDF 或 `isaaclab_ext` 的 29-DOF 副本。
 
 ### 足端 marker 问题
 
@@ -297,7 +306,6 @@ task_registry.register("elf3", LeggedRobot, Elf3RoughCfg(), Elf3RoughCfgPPO())
 ```python
 default_joint_angles = {
     "waist_y_joint": 0.0,
-    "waist_x_joint": 0.0,
     "waist_z_joint": 0.0,
 
     "l_hip_y_joint": -0.4,
@@ -343,7 +351,6 @@ G1 的 `hip_yaw` / `hip_roll` / `hip_pitch` 不匹配 Elf3 命名。Elf3 应使�
 ```python
 stiffness = {
     "waist_y": 500,
-    "waist_x": 500,
     "waist_z": 300,
 
     "hip_y": 300,
@@ -364,7 +371,6 @@ stiffness = {
 
 damping = {
     "waist_y": 3,
-    "waist_x": 3,
     "waist_z": 3,
 
     "hip_y": 2.5,
@@ -447,13 +453,13 @@ class asset(LeggedRobotCfg.asset):
 class env(LeggedRobotCfg.env):
     num_envs = 4096
     num_actions = 12
-    num_dofs = 29
-    num_one_step_observations = 2 * num_dofs + 10 + num_actions  # 80
-    num_one_step_privileged_obs = num_one_step_observations + 3  # 83
+    num_dofs = 28
+    num_one_step_observations = 2 * num_dofs + 10 + num_actions  # 78
+    num_one_step_privileged_obs = num_one_step_observations + 3  # 81
     num_actor_history = 6
     num_critic_history = 1
-    num_observations = num_actor_history * num_one_step_observations  # 480
-    num_privileged_obs = num_critic_history * num_one_step_privileged_obs  # 83
+    num_observations = num_actor_history * num_one_step_observations  # 468
+    num_privileged_obs = num_critic_history * num_one_step_privileged_obs  # 81
 ```
 
 复制 G1 config 时顺手修正一个小问题：G1 文件里 `class env( LeggedRobotCfg.rewards )` 看起来是笔误，Elf3 应继承 `LeggedRobotCfg.env`。
@@ -522,7 +528,7 @@ self.upper_dof_indices_list = [i for i in range(self.num_dof) if i not in self.l
 
 ```python
 assert len(self.lower_dof_indices_list) == self.num_lower_dof == 12
-assert self.num_dof == self.cfg.env.num_dofs == 29
+assert self.num_dof == self.cfg.env.num_dofs == 28
 ```
 
 ### 3.2 修改 `step()`
@@ -546,7 +552,7 @@ self.policy_actions = policy_actions
 self.actions = full_actions
 ```
 
-注意这里 `self.num_actions` 在当前 HOMIE 中表示 full DOF 维度，即 `29`；`self.num_lower_dof` 表示 policy action 维度，即 `12`。
+注意这里 `self.num_actions` 在当前 HOMIE 中表示 full DOF 维度，即 `28`；`self.num_lower_dof` 表示 policy action 维度，即 `12`。
 
 ### 3.3 修改 upper-body curriculum
 
@@ -581,7 +587,7 @@ upper_action_max = self.action_max[:, self.upper_dof_indices]
 return torch.cat((torques[..., :self.num_lower_dof], self.joint_pos_target[..., self.num_lower_dof:]), dim=-1)
 ```
 
-Elf3 应按完整 29 DOF 顺序返回控制量：
+HomieRL Elf3 应按完整 28 active DOF 顺序返回控制量：
 
 ```python
 control = self.joint_pos_target.clone()
@@ -617,7 +623,7 @@ dof_props["stiffness"][self.upper_dof_indices_list] = upper_stiffness_values
 dof_props["damping"][self.upper_dof_indices_list] = upper_damping_values
 ```
 
-`upper_stiffness_values` / `upper_damping_values` 应从 `self.p_gains` / `self.d_gains` 或 config 中按 joint name 生成，长度必须等于 17。
+`upper_stiffness_values` / `upper_damping_values` 应从 `self.p_gains` / `self.d_gains` 或 config 中按 joint name 生成，长度必须等于 16。
 
 ### 3.6 修改观测中的 last action
 
@@ -647,10 +653,10 @@ self.actions[:, self.lower_dof_indices]
 commands 4
 base_ang_vel 3
 projected_gravity 3
-full dof pos error 29
-full dof vel 29
+full dof pos error 28
+full dof vel 28
 last policy action 12
-= 80
+= 78
 ```
 
 ### 3.7 修改 reward 中的 lower 切片
@@ -835,7 +841,7 @@ use_flip = False
 obs_history[:, -76:]
 ```
 
-Elf3 单步 obs 是 80。应改成：
+HomieRL Elf3 单步 actor obs 是 78。应改成：
 
 ```python
 obs_history[:, -self.num_one_step_obs:]
@@ -854,7 +860,7 @@ dummy_input = torch.randn(1, 76 * 6, device="cpu")
 Elf3 应为：
 
 ```python
-dummy_input = torch.randn(1, 480, device="cpu")
+dummy_input = torch.randn(1, 468, device="cpu")
 ```
 
 更推荐从 task cfg 或模型属性中推导：
@@ -868,7 +874,7 @@ dummy_input = torch.randn(1, env_cfg.env.num_observations, device="cpu")
 导出的 Elf3 policy 应满足：
 
 ```text
-input shape  = [batch, 480]
+input shape  = [batch, 468]
 output shape = [batch, 12]
 ```
 
@@ -897,13 +903,14 @@ MujocoDeploy/elf3.yaml
 MujocoDeploy/mujoco_deploy_elf3.py
 ```
 
-要求：
+未来 adapter 的要求：
 
-- `num_obs = 480`；
+- `num_obs = 468`；
 - 读取 Elf3 XML；
 - 根据 joint name 找 12 个腿部 joint id，不用连续前缀切片；
-- policy 输出 12 维后 scatter 到 Elf3 29 维 target；
-- upper 17 DOF 使用与训练一致的默认姿态或 upper target。
+- policy 输入必须使用 HomieRL Isaac Gym 的 28-active-DOF 顺序；
+- policy 输出 12 维后按 simulator joint name scatter，upper 16 active DOF 使用与训练一致的默认姿态或 upper target；
+- 如果未来 MuJoCo XML 使用原始 BXI 29-joint 模型，adapter 必须在输入端删除 `waist_x_joint` 状态，并在输出端插回 0 rad 腰 roll target。
 
 ### 8.3 BXI ROS2 部署
 
@@ -917,17 +924,17 @@ BXI 示例 [bxi_example_demo.py](../bxi_rl_controller_ros2_example/src/bxi_examp
 
 Elf3 HOMIE policy 部署应新增或扩展一个 adapter：
 
-1. 从机器人状态构造 HOMIE 观测：
+1. 从 29-joint BXI 状态中去掉 `waist_x_joint` 的位置和速度，按 HomieRL 28-active-DOF 顺序构造观测：
 
 ```text
 commands 4
 base_ang_vel 3
 projected_gravity 3
-full q - default_q 29
-full dq 29
+active q - default_q 28
+active dq 28
 last policy action 12
 history 6
-=> 480
+=> 468
 ```
 
 2. ONNX 输出 12 维腿部 action。
@@ -940,7 +947,7 @@ q_des = default_joint_pos.copy()
 q_des[leg_indices] = default_joint_pos[leg_indices] + action_scale * action
 ```
 
-4. 腰和手臂保持默认姿态，或使用与训练一致的 upper-body target。
+4. 将 `waist_x_joint` 的状态/target 槽位显式插回 BXI index 1，并将其 target 保持在 0 rad；其他腰部和手臂保持默认姿态，或使用与训练一致的 upper-body target。
 
 5. `actuators_name`、`pos`、`vel`、`torque`、`kp`、`kd` 必须全部按 BXI `joint_name` 顺序发布。
 
@@ -967,10 +974,11 @@ Elf3 应优先接 BXI ROS2 示例，而不是改 Unitree G1 控制器。
 
 检查项：
 
-- active revolute joints 数量为 29；
-- joint names 与 BXI 示例 `joint_name` 完全一致；
+- HomieRL Isaac Gym 训练资产的 active revolute joints 数量为 28；
+- `waist_x_joint` 作为 fixed joint 存在，且 `origin rpy="0 0 0"` 将腰 roll 固定为 0 rad；
+- active joint names 与 BXI 示例 `joint_name` 删除 `waist_x_joint` 后的顺序完全一致；
 - `policy_controlled_joints` 都能在 URDF active joints 中找到；
-- `policy_controlled_joints` 对应 indices 为 `[3..14]`；
+- `policy_controlled_joints` 对应 HomieRL active indices 为 `[2..13]`；
 - `torso_link`、`imu_link`、`l_ankle_x_link`、`r_ankle_x_link`、`l_wrist_z_link`、`r_wrist_z_link` 都存在；
 - mesh 路径全部可解析。
 
@@ -996,10 +1004,12 @@ PY
 
 - `python -c` 能 import `Elf3RoughCfg`；
 - `task_registry` 中存在 `elf3`；
-- `env_cfg.env.num_dofs == 29`；
+- `env_cfg.env.num_dofs == 28`；
 - `env_cfg.env.num_actions == 12`；
-- `env_cfg.env.num_one_step_observations == 80`；
-- `env_cfg.env.num_observations == 480`。
+- `env_cfg.env.num_one_step_observations == 78`；
+- `env_cfg.env.num_observations == 468`；
+- `env_cfg.env.num_one_step_privileged_obs == 81`；
+- `env_cfg.env.num_privileged_obs == 81`。
 
 ## 5.3 Isaac Gym 最小环境 smoke test
 
@@ -1019,11 +1029,11 @@ python legged_gym/legged_gym/scripts/train.py \
 检查项：
 
 - asset 加载成功；
-- 所有 29 个 joint 打印顺序正确；
-- `lower_dof_indices` 正好对应 12 个腿关节；
-- `upper_dof_indices` 是腰 3 + 双臂 14；
-- `obs.shape == (num_envs, 480)`；
-- `privileged_obs.shape == (num_envs, 83)`；
+- 所有 28 个 active joint 打印顺序正确；
+- `lower_dof_indices == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]`，正好对应 12 个腿关节；
+- `upper_dof_indices == [0, 1, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]`，即腰 2 + 双臂 14；
+- `obs.shape == (num_envs, 468)`；
+- `privileged_obs.shape == (num_envs, 81)`；
 - 无 `KeyError`；
 - 无 `left_hand_palm_link` / `right_hand_palm_link` 查找失败；
 - reward、obs、dof_pos、dof_vel 无 NaN/Inf。
@@ -1061,9 +1071,9 @@ action[11] -> r_ankle_x_joint
 检查项：
 
 - lower 12 个腿关节使用 torque/effort 控制；
-- upper 17 个腰/手臂关节使用 position target；
-- upper stiffness/damping 数组长度为 17；
-- full gain 数组长度为 29；
+- upper 16 个腰/手臂关节使用 position target；
+- upper stiffness/damping 数组长度为 16；
+- full gain 数组长度为 28；
 - 没有继续使用 G1 的 `[12:]` 硬编码和 15 长度上身 gain。
 
 ## 5.6 reward finite 验证
@@ -1132,13 +1142,13 @@ python legged_gym/legged_gym/scripts/play.py \
 JIT：
 
 ```python
-policy(torch.zeros(1, 480)) -> shape (1, 12)
+policy(torch.zeros(1, 468)) -> shape (1, 12)
 ```
 
 ONNX：
 
 ```text
-input shape:  [batch, 480]
+input shape:  [batch, 468]
 output shape: [batch, 12]
 ```
 
@@ -1159,9 +1169,9 @@ output shape: [batch, 12]
 硬件前必须先 dry-run：
 
 - mock 29 维 q/dq/IMU；
-- 构造 HOMIE 480 维 obs；
+- 删除 BXI `waist_x_joint` 状态后构造 HOMIE 468 维 actor obs；
 - ONNX 输出 12 维 action；
-- scatter 到 29 维 `q_des`；
+- 按 BXI leg indices `[3..14]` scatter 到 29 维 `q_des`，并保持 `waist_x_joint` target 为 0 rad；
 - `q_des`、`kp`、`kd` 全部按 BXI `joint_name` 顺序；
 - 发布频率稳定，控制间隔远小于 BXI 保护阈值 100 ms；
 - 先跑 BXI 仿真 launch，再考虑硬件 launch。
@@ -1172,7 +1182,7 @@ output shape: [batch, 12]
 
 ### 风险 1：policy 控制错关节
 
-原因：Elf3 前 3 个 DOF 是腰，不是腿。
+原因：BXI 29-joint 源顺序的前 3 个 DOF 是腰，HomieRL 28-active-DOF 顺序的前 2 个 DOF 是腰，两者都不能用 `[:12]` 表示腿。
 
 规避：
 
@@ -1225,7 +1235,7 @@ output shape: [batch, 12]
 规避：
 
 - exporter 从 cfg/model 读取单步 obs 和 history obs；
-- ONNX 输入验收必须是 480。
+- ONNX 输入验收必须是 468。
 
 ### 风险 7：训练和部署默认姿态不一致
 
@@ -1233,8 +1243,8 @@ output shape: [batch, 12]
 
 规避：
 
-- 统一使用一份 29 DOF `default_joint_angles`；
-- 部署 adapter 从同一顺序生成 `default_joint_pos`；
+- HomieRL 训练统一使用一份 28-active-DOF `default_joint_angles`；
+- BXI 部署 adapter 从该顺序生成 29-joint `default_joint_pos`，并在 index 1 插入 `waist_x_joint = 0.0`；
 - ONNX metadata 或配置文件记录 joint names/default pose/action scale。
 
 ### 风险 8：G1 回归被破坏
@@ -1276,15 +1286,15 @@ output shape: [batch, 12]
 第一版实现完成后，至少满足：
 
 - `--task elf3` 可以创建环境；
-- Elf3 active DOF 为 29；
+- HomieRL Isaac Gym Elf3 active DOF 为 28；
 - policy action 维度为 12；
-- actor obs 为 480；
-- privileged obs 为 83；
+- 单步 actor obs 为 78，actor history obs 为 468；
+- 单步 critic obs 和 critic obs 均为 81；
 - 12 维 action 只映射到 Elf3 双腿 12 个关节；
 - waist 和 arms 不被 policy 直接控制；
 - 无 `left_hand_palm_link` / `right_hand_palm_link` 崩溃；
 - `use_flip=False` 时不执行任何 G1 mirror；
-- JIT/ONNX 导出输入为 480，输出为 12；
+- JIT/ONNX 导出输入为 468，输出为 12；
 - 小规模短训无 NaN；
 - `g1` task 仍能正常导入和 smoke test。
 
@@ -1307,4 +1317,4 @@ output shape: [batch, 12]
 
 ## 10. 一句话总结
 
-Elf3 替换 HOMIE G1 的关键不是 URDF 路径，而是**解耦 G1 的 “前 12 个 DOF 是腿” 假设**。推荐保留 Elf3/BXI 原始 29 DOF 顺序，通过显式 `lower_dof_indices` 让 policy 只控制双腿 12 个关节，同时把 G1 专用的 body 名、观测维度、mirror、导出和部署逻辑逐步配置化。这样训练端、导出端和 BXI ROS2 部署端才能保持同一套 joint order，避免隐式错控关节。
+Elf3 替换 HOMIE G1 的关键不是 URDF 路径，而是**解耦 G1 的 “前 12 个 DOF 是腿” 假设**。BXI 源模型和 ROS2 接口保持原始 29-joint 顺序，HomieRL Isaac Gym 训练资产固定 `waist_x_joint` 后使用 28-active-DOF 顺序；显式 `lower_dof_indices = [2..13]` 让 policy 只控制双腿 12 个关节。部署 adapter 必须在两种顺序之间显式删除/插入 0 rad 腰 roll 槽位，避免隐式错控关节。
