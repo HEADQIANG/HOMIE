@@ -12,7 +12,7 @@
 - BXI 源模型保持原始 29 DOF 顺序；HomieRL 训练副本将 `waist_x_joint` 固定为 0 rad，按剩余相对顺序导入 28 个 active DOF；
 - 通过显式 `lower_dof_indices` / `upper_dof_indices` 映射解决 HOMIE 现有 “前 12 个 DOF 是腿” 的 G1 假设。
 
-> 核心判断：这不是简单把 `asset.file` 从 G1 URDF 改为 Elf3 URDF。BXI 源模型顺序是 `腰 3 + 左腿 6 + 右腿 6 + 左臂 7 + 右臂 7`；HomieRL 将腰 roll 固定后的 active 顺序是 `腰 2 + 左腿 6 + 右腿 6 + 左臂 7 + 右臂 7`。HOMIE 当前大量代码默认 `前 12 个 DOF = 双腿`，如果只改配置，policy 仍会错误控制腰部和半条腿。
+> 核心判断：这不是简单把 `asset.file` 从 G1 URDF 改为 Elf3 URDF。BXI 源模型顺序是 `腰 3 + 左腿 6 + 右腿 6 + 左臂 7 + 右臂 7`；HomieRL 将腰 roll 固定后的 active 顺序是 `腰 2 + 左腿 6 + 右腿 6 + 左臂 7 + 右臂 7`。迁移前 HOMIE 大量代码默认 `前 12 个 DOF = 双腿`，如果只改配置，policy 会错误控制腰部和半条腿；现有实现已用显式 joint-name 映射解除该假设。
 
 ---
 
@@ -20,7 +20,7 @@
 
 采用以下路线：
 
-> **新增 `elf3` task + 保留 BXI 源模型的 29-joint 顺序 + HomieRL Isaac Gym 副本固定腰 roll 并按 28-active-DOF 顺序训练 + 在 HOMIE 环境层引入显式腿部/上身 DOF 映射 + 初期关闭 G1 symmetry + 训练先跑通，部署后单独适配 BXI ROS2。**
+> **独立 `elf3` task + 保留 BXI 源模型的 29-joint 顺序 + HomieRL Isaac Gym 副本固定腰 roll 并按 28-active-DOF 顺序训练 + 在 HOMIE 环境层使用显式腿部/上身 DOF 映射 + Elf3 使用 config-driven symmetry + 部署单独适配 BXI ROS2。**
 
 不推荐的路线：
 
@@ -143,14 +143,13 @@ cfg.env.num_actions == 12
 ### 3.1 训练配置与任务注册
 
 - [HomieRL/legged_gym/legged_gym/envs/__init__.py](../HomieRL/legged_gym/legged_gym/envs/__init__.py)
-  - 当前只注册 `g1`。
-  - 需要注册新 task：`elf3`。
+  - 当前同时注册 `g1` 和 `elf3`，两个 task 使用各自的 config。
 
 - [HomieRL/legged_gym/legged_gym/envs/g1/g1_29dof_config.py](../HomieRL/legged_gym/legged_gym/envs/g1/g1_29dof_config.py)
   - 作为 Elf3 config 的参考，但不要直接覆盖。
   - G1 的 default angles、PD key、asset names、obs dims、PPO symmetry 都不能直接复用。
 
-- 计划新增：
+- Elf3 task/config 文件已存在：
 
 ```text
 HomieRL/legged_gym/legged_gym/envs/elf3/__init__.py
@@ -162,31 +161,29 @@ HomieRL/legged_gym/legged_gym/envs/elf3/elf3_29dof_config.py
 ### 3.2 环境核心逻辑
 
 - [HomieRL/legged_gym/legged_gym/envs/base/base_task.py](../HomieRL/legged_gym/legged_gym/envs/base/base_task.py)
-  - 需要理解 `num_dofs` / `num_actions` 的实际语义。
-  - 通常不需要大改，但要避免误配置。
+  - 保留 `num_dofs` 作为 full active DOF buffer 宽度，`num_actions` 作为 policy 腿部 action 宽度。
 
 - [HomieRL/legged_gym/legged_gym/envs/base/legged_robot.py](../HomieRL/legged_gym/legged_gym/envs/base/legged_robot.py)
-  - 最大改造点。
-  - 需要移除 “前 12 个 DOF 是腿” 的切片假设。
-  - 需要把 G1 hand/body/link 硬编码改成配置驱动。
-  - 需要修正 DOF drive mode、upper-body target、reward 中的 index 逻辑。
+  - 已按 `cfg.asset.policy_controlled_joints` 的 joint name 解析 `lower_dof_indices`，其补集作为 `upper_dof_indices`。
+  - 启动时验证 policy joint 数量、索引唯一性，并要求资产 active DOF 数等于 `cfg.env.num_dofs`。
+  - step、drive mode、upper-body target 和 lower-body reward 均使用显式 indices；body/link 名称由 asset config 提供。
 
 ### 3.3 PPO symmetry 与导出
 
 - [HomieRL/rsl_rl/rsl_rl/algorithms/him_ppo.py](../HomieRL/rsl_rl/rsl_rl/algorithms/him_ppo.py)
-  - 当前 mirror/flip 是 G1 专用。
-  - 初期必须真正关闭/gate。
+  - Elf3 已通过 PPO config 提供 mirror indices/signs，`MirrorTransform` 按实际 actor/critic 单步宽度处理对称变换。
+  - 未提供 mirror config 时保留 G1 硬编码 flip 作为回退；所有 symmetry transition、loss 和 flip 调用都受 `use_flip` gate 控制。
 
 - [HomieRL/legged_gym/legged_gym/utils/helpers.py](../HomieRL/legged_gym/legged_gym/utils/helpers.py)
-  - `PolicyExporterHIM.forward()` 当前有 `76` 的 G1 单步 obs 硬编码。
+  - `PolicyExporterHIM` 已从 env config 接收 `num_one_step_observations`，不再硬编码 G1 的 `76`。
 
 - [HomieRL/legged_gym/legged_gym/scripts/export_onnx.py](../HomieRL/legged_gym/legged_gym/scripts/export_onnx.py)
-  - 当前 dummy input 使用 `76 * 6`，HomieRL Elf3 应为 `78 * 6 = 468` 或从配置自动推导。
+  - ONNX dummy input 已从 `env_cfg.env.num_observations` 推导；Elf3 宽度为 `78 * 6 = 468`。
 
 ### 3.4 BXI/Elf3 参考
 
 - [bxi_rl_controller_ros2_example/resources/elf3_dof29_hand/urdf/elf3.urdf](../bxi_rl_controller_ros2_example/resources/elf3_dof29_hand/urdf/elf3.urdf)
-  - 目标 URDF。
+  - BXI 源 URDF，保持原始 29 DOF。
 
 - [bxi_rl_controller_ros2_example/src/bxi_example_py_elf3/bxi_example_py_elf3/bxi_example_demo.py](../bxi_rl_controller_ros2_example/src/bxi_example_py_elf3/bxi_example_py_elf3/bxi_example_demo.py)
   - 提供 Elf3 29 DOF joint order、nominal pose、PD gain、ROS2 `ActuatorCmds` 发布顺序。
@@ -208,13 +205,15 @@ HomieRL/legged_gym/legged_gym/envs/elf3/elf3_29dof_config.py
 
 ## 4. 实施阶段
 
-## 阶段 1：整理 Elf3 资产
+本节保留迁移时的实施路径和前后对照。task/config、DOF 映射、config-driven mirror 和动态导出维度已落地；下文标记为“迁移前”的片段只是回归对照，不描述当前实现。
 
-### 目标
+### 阶段 1：整理 Elf3 资产
+
+#### 目标
 
 让 HOMIE/Isaac Gym 能稳定加载 Elf3 URDF 和 mesh，同时不依赖外层 BXI 示例路径。
 
-### 操作
+#### 操作
 
 新增资源目录，例如：
 
@@ -238,7 +237,7 @@ Elf3 URDF 中 mesh 使用相对路径：
 
 因此复制时必须保持 `elf3.urdf` 与 `meshes/` 的相对关系。只在 HomieRL Isaac Gym 副本中将 `waist_x_joint` 从 revolute 改为 fixed，并保持 `origin rpy="0 0 0"`；不修改 BXI 源 URDF 或 `isaaclab_ext` 的 29-DOF 副本。
 
-### 足端 marker 问题
+#### 足端 marker 问题
 
 Elf3 URDF 没有 G1 那种 `left_foot` / `right_foot` / 多足底 marker。最接近足端的是：
 
@@ -266,9 +265,9 @@ feet_parallel = 0.0
 
 ---
 
-## 阶段 2：新增 Elf3 task 与 config
+### 阶段 2：新增 Elf3 task 与 config
 
-### 目标
+#### 目标
 
 新增独立 `elf3` task，训练命令可使用：
 
@@ -276,16 +275,16 @@ feet_parallel = 0.0
 python legged_gym/legged_gym/scripts/train.py --task elf3 --num_envs 4096 --headless --run_name elf3_homie
 ```
 
-### 新增文件
+#### 已新增文件
 
 ```text
 HomieRL/legged_gym/legged_gym/envs/elf3/__init__.py
 HomieRL/legged_gym/legged_gym/envs/elf3/elf3_29dof_config.py
 ```
 
-### 修改 task 注册
+#### 已完成 task 注册
 
-在 [HomieRL/legged_gym/legged_gym/envs/__init__.py](../HomieRL/legged_gym/legged_gym/envs/__init__.py) 中新增：
+[HomieRL/legged_gym/legged_gym/envs/__init__.py](../HomieRL/legged_gym/legged_gym/envs/__init__.py) 现已导入：
 
 ```python
 from legged_gym.envs.elf3.elf3_29dof_config import Elf3RoughCfg, Elf3RoughCfgPPO
@@ -297,9 +296,9 @@ from legged_gym.envs.elf3.elf3_29dof_config import Elf3RoughCfg, Elf3RoughCfgPPO
 task_registry.register("elf3", LeggedRobot, Elf3RoughCfg(), Elf3RoughCfgPPO())
 ```
 
-### Elf3 config 核心内容
+#### Elf3 config 核心内容
 
-#### `init_state`
+##### `init_state`
 
 参考 BXI 示例 nominal pose：
 
@@ -342,7 +341,7 @@ default_joint_angles = {
 
 `init_state.pos` 和 `rewards.base_height_target` 需要通过 viewer 或 reset smoke test 调整，初始可先参考 G1 的 `0.75`，但最终应以 Elf3 站立时 `torso_link` 高度为准。
 
-#### `control`
+##### `control`
 
 G1 的 `hip_yaw` / `hip_roll` / `hip_pitch` 不匹配 Elf3 命名。Elf3 应使用能匹配 `hip_y` / `hip_x` / `hip_z` 的 key，或更推荐改成 exact joint name map。
 
@@ -398,7 +397,7 @@ if dof_name in name:
 
 因此 key 不要过短，避免误匹配。更稳妥的实现是新增 exact joint gain 字典。
 
-#### `asset`
+##### `asset`
 
 建议：
 
@@ -447,7 +446,7 @@ class asset(LeggedRobotCfg.asset):
 
 `hip_pitch_joints` 是否对应 `hip_y` 需要通过 Elf3 坐标轴定义确认。这里先按命名和腿部屈伸直觉设置，后续以 viewer 和 reward 行为验证。
 
-#### `env`
+##### `env`
 
 ```python
 class env(LeggedRobotCfg.env):
@@ -464,7 +463,7 @@ class env(LeggedRobotCfg.env):
 
 复制 G1 config 时顺手修正一个小问题：G1 文件里 `class env( LeggedRobotCfg.rewards )` 看起来是笔误，Elf3 应继承 `LeggedRobotCfg.env`。
 
-#### `rewards`
+##### `rewards`
 
 当前 Elf3 URDF 没有 G1 那类足底多 marker link，因此先从 `l_ankle_x_link` / `r_ankle_x_link`
 的 pose 生成虚拟 sole points，再用小权重打开足端姿态 shaping：
@@ -494,15 +493,15 @@ feet_parallel = -0.075
 
 ---
 
-## 阶段 3：重构 `LeggedRobot` 的 DOF 映射
+### 阶段 3：重构 `LeggedRobot` 的 DOF 映射
 
-### 目标
+#### 目标
 
-把 HOMIE 当前 “lower DOF 是前缀切片” 改成 “lower DOF 是显式索引集合”。
+已把迁移前的 “lower DOF 是前缀切片” 改成 “lower DOF 是显式索引集合”。
 
-### 3.1 初始化 lower / upper indices
+#### 3.1 初始化 lower / upper indices
 
-在 `self.dof_names` 可用之后，基于 config 生成：
+现有 `_init_dof_control_indices()` 在 `self.dof_names` 可用后按 config 生成 indices，逻辑等价于：
 
 ```python
 self.lower_dof_indices = torch.tensor(
@@ -517,30 +516,30 @@ mask[self.lower_dof_indices] = False
 self.upper_dof_indices = all_indices[mask]
 ```
 
-同时建议保留 Python list 版本，用于 `dof_props` 这种 numpy 结构：
+实现同时保留 Python list 版本，用于 `dof_props` 这种 numpy 结构：
 
 ```python
 self.lower_dof_indices_list = [self.dof_names.index(name) for name in self.cfg.asset.policy_controlled_joints]
 self.upper_dof_indices_list = [i for i in range(self.num_dof) if i not in self.lower_dof_indices_list]
 ```
 
-增加启动时断言：
+启动时使用 `ValueError` 做等价校验：
 
 ```python
 assert len(self.lower_dof_indices_list) == self.num_lower_dof == 12
 assert self.num_dof == self.cfg.env.num_dofs == 28
 ```
 
-### 3.2 修改 `step()`
+#### 3.2 修改 `step()`
 
-当前逻辑类似：
+迁移前逻辑类似：
 
 ```python
 actions = torch.cat((actions, self.current_upper_actions), dim=-1)
 self.actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
 ```
 
-这假设 lower 是前 12 个。Elf3 应改成：
+这假设 lower 是前 12 个。现有 Elf3 路径按显式 indices scatter：
 
 ```python
 policy_actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
@@ -554,9 +553,9 @@ self.actions = full_actions
 
 注意这里 `self.num_actions` 在当前 HOMIE 中表示 full DOF 维度，即 `28`；`self.num_lower_dof` 表示 policy action 维度，即 `12`。
 
-### 3.3 修改 upper-body curriculum
+#### 3.3 修改 upper-body curriculum
 
-当前逻辑使用：
+迁移前逻辑使用：
 
 ```python
 self.num_actions - self.num_lower_dof
@@ -564,7 +563,7 @@ self.action_min[:, self.num_lower_dof:]
 self.action_max[:, self.num_lower_dof:]
 ```
 
-Elf3 应改成 upper indices：
+现有 Elf3 路径使用 upper indices：
 
 ```python
 num_upper_dof = len(self.upper_dof_indices_list)
@@ -573,21 +572,21 @@ upper_action_min = self.action_min[:, self.upper_dof_indices]
 upper_action_max = self.action_max[:, self.upper_dof_indices]
 ```
 
-第一版可更保守：
+训练调参时仍可选择更保守的 upper-body 策略：
 
 - 先固定 upper joints 到 default pose；
 - smoke test 通过后再启用 upper randomization；
 - 可单独控制腰部是否参与随机化，避免腰部过大扰动导致训练早期不稳定。
 
-### 3.4 修改 `_compute_torques()`
+#### 3.4 修改 `_compute_torques()`
 
-当前 M 控制返回：
+迁移前 M 控制返回：
 
 ```python
 return torch.cat((torques[..., :self.num_lower_dof], self.joint_pos_target[..., self.num_lower_dof:]), dim=-1)
 ```
 
-HomieRL Elf3 应按完整 28 active DOF 顺序返回控制量：
+现有 HomieRL Elf3 按完整 28 active DOF 顺序返回控制量：
 
 ```python
 control = self.joint_pos_target.clone()
@@ -596,7 +595,7 @@ control[:, self.upper_dof_indices] = self.joint_pos_target[:, self.upper_dof_ind
 return control
 ```
 
-同时建议新增：
+同时已保留真实 lower torque：
 
 ```python
 self.applied_torques = torch.zeros_like(torques)
@@ -605,9 +604,9 @@ self.applied_torques[:, self.lower_dof_indices] = torques[:, self.lower_dof_indi
 
 用于 reward 中区分真实 lower torque 和 upper position target，避免把上身 position target 当 torque。
 
-### 3.5 修改 DOF drive mode
+#### 3.5 修改 DOF drive mode
 
-当前代码：
+迁移前代码：
 
 ```python
 dof_props["driveMode"][12:].fill(gymapi.DOF_MODE_POS)
@@ -615,7 +614,7 @@ dof_props["stiffness"][12:] = [...]
 dof_props["damping"][12:] = [...]
 ```
 
-Elf3 应改为：
+现有 Elf3 路径为：
 
 ```python
 dof_props["driveMode"][self.upper_dof_indices_list].fill(gymapi.DOF_MODE_POS)
@@ -623,17 +622,17 @@ dof_props["stiffness"][self.upper_dof_indices_list] = upper_stiffness_values
 dof_props["damping"][self.upper_dof_indices_list] = upper_damping_values
 ```
 
-`upper_stiffness_values` / `upper_damping_values` 应从 `self.p_gains` / `self.d_gains` 或 config 中按 joint name 生成，长度必须等于 16。
+`upper_stiffness_values` / `upper_damping_values` 现按 joint name 从 config 生成，长度必须等于 16。
 
-### 3.6 修改观测中的 last action
+#### 3.6 修改观测中的 last action
 
-当前单步 obs 拼接使用：
+迁移前单步 obs 拼接使用：
 
 ```python
 self.actions[:, :12]
 ```
 
-改成：
+现已显式使用：
 
 ```python
 self.policy_actions
@@ -645,7 +644,7 @@ self.policy_actions
 self.actions[:, self.lower_dof_indices]
 ```
 
-更推荐显式保存 `self.policy_actions`，避免依赖 full action buffer 中的语义。
+实现显式保存 `self.policy_actions`，避免依赖 full action buffer 中的语义。
 
 单步 actor obs 保持：
 
@@ -659,9 +658,9 @@ last policy action 12
 = 78
 ```
 
-### 3.7 修改 reward 中的 lower 切片
+#### 3.7 修改 reward 中的 lower 切片
 
-所有类似逻辑都要审查：
+迁移前需要审查的前缀切片包括：
 
 ```python
 self.torques[:, :self.num_lower_dof]
@@ -670,7 +669,7 @@ self.dof_pos[:, :self.num_lower_dof]
 self.actions[:, :self.num_lower_dof]
 ```
 
-应改为：
+现有 lower-body reward 路径使用：
 
 ```python
 self.applied_torques[:, self.lower_dof_indices]
@@ -694,13 +693,13 @@ self.policy_actions
 
 ---
 
-## 阶段 4：配置化 body/link 名称
+### 阶段 4：配置化 body/link 名称
 
-### 目标
+#### 目标
 
 移除 G1 body 名称硬编码，避免 Elf3 直接创建环境失败。
 
-当前 [HomieRL/legged_gym/legged_gym/envs/base/legged_robot.py](../HomieRL/legged_gym/legged_gym/envs/base/legged_robot.py) 中有：
+迁移前 [HomieRL/legged_gym/legged_gym/envs/base/legged_robot.py](../HomieRL/legged_gym/legged_gym/envs/base/legged_robot.py) 中有：
 
 ```python
 self.torso_body_index = self.body_names.index("torso_link")
@@ -715,7 +714,7 @@ left_hand_palm_link
 right_hand_palm_link
 ```
 
-推荐改成：
+现已改成 config-driven 查找：
 
 ```python
 self.torso_body_index = self.body_names.index(self.cfg.asset.upper_body_link)
@@ -737,17 +736,17 @@ left_hand_link = None
 right_hand_link = None
 ```
 
-但第一版更简单的是使用 `l_wrist_z_link` / `r_wrist_z_link`。
+当前 Elf3 config 使用 `l_wrist_z_link` / `r_wrist_z_link`。
 
 ---
 
-## 阶段 5：处理足端、膝盖、IMU 和接触索引
+### 阶段 5：处理足端、膝盖、IMU 和接触索引
 
-### 目标
+#### 目标
 
 确保所有基于 body name 的 index 都能在 Elf3 资产中找到，且 reward 不产生 NaN。
 
-### Elf3 推荐配置
+#### Elf3 推荐配置
 
 ```python
 foot_name = "ankle_x_link"
@@ -765,7 +764,7 @@ upper_body_link = "torso_link"
 imu_link = "imu_link"
 ```
 
-### 风险
+#### 风险
 
 G1 中足端可能有多个 foot marker，Elf3 每侧只有一个 ankle link。如果当前 reward 中对每只脚多个点做 `torch.var()`，单点情况下可能：
 
@@ -773,7 +772,7 @@ G1 中足端可能有多个 foot marker，Elf3 每侧只有一个 ankle link。�
 - reward 恒为 0；
 - 失去足底姿态约束意义。
 
-### 第一阶段处理建议
+#### 第一阶段处理建议
 
 在 Elf3 config 中关闭：
 
@@ -790,86 +789,64 @@ feet_parallel = 0.0
 
 ---
 
-## 阶段 6：关闭或重写 G1 symmetry/mirror
+### 阶段 6：实现 config-driven symmetry/mirror
 
-### 目标
+#### 目标
 
-避免 G1 专用 mirror 污染 Elf3 rollout。
+让 Elf3 使用自身的 joint/observation 布局做 symmetry，同时保留 G1 兼容路径并确保 `use_flip` 能完整关闭 symmetry。
 
-当前 [HomieRL/rsl_rl/rsl_rl/algorithms/him_ppo.py](../HomieRL/rsl_rl/rsl_rl/algorithms/him_ppo.py) 中的 mirror/flip 逻辑是 G1 专用：
+#### 当前实现
 
-- 按 27 DOF；
-- 按 76 单步 obs；
-- 按 G1 左右关节顺序；
-- 可能即使 `use_flip=False` 也会执行 G1 flip 路径。
-
-### 第一阶段推荐
-
-Elf3 PPO config：
+Elf3 PPO config 开启 flip 并提供完整 mirror spec：
 
 ```python
-use_flip = False
+use_flip = True
+mirror = {
+    "dof_mirror_indices": [...],
+    "dof_mirror_signs": [...],
+    "action_mirror_indices": [...],
+    "action_mirror_signs": [...],
+    "obs_mirror_signs": [...],
+    "critic_tail_mirror_signs": [...],
+}
 ```
 
-并修改 `him_ppo.py`：
+[HomieRL/rsl_rl/rsl_rl/algorithms/him_ppo.py](../HomieRL/rsl_rl/rsl_rl/algorithms/him_ppo.py) 在存在 mirror spec 时构造 `MirrorTransform`，并从 actor-critic 读取单步 actor/critic 宽度和 history 长度。未提供 mirror spec 时，`flip_actor_obs()`、`flip_critic_obs()` 和 `flip_actions()` 回退到 G1 硬编码变换。
 
-- `use_flip=False` 时不调用：
-  - `flip_g1_actor_obs()`
-  - `flip_g1_critic_obs()`
-  - `flip_g1_actions()`
-- 不构造 `transition_sym`；
-- 不把 symmetry transition 放入 storage；
-- 不计算 symmetry loss。
+`transition_sym` 构造、flip 调用、symmetry storage 写入和 symmetry loss 都受 `use_flip` gate 控制；`use_flip=False` 时不进入任何 symmetry 路径。
 
-### 第二阶段可选
+#### 回归约束
 
-等 Elf3 训练能稳定跑通后，再实现 config-driven mirror：
-
-- 根据 `dof_names` 生成左右 joint pair；
-- 根据 observation layout 生成 pos/vel/action 的交换和符号翻转；
-- 单元测试：对 obs/action 做 double flip，应恢复原始值。
+- Elf3 mirror spec 必须与 28 DOF、12 action、78 actor obs 和 81 critic obs 布局一致；
+- 对 actor obs、critic obs 和 action 做 double flip 应恢复原始值；
+- `use_flip=False` 必须保持无 symmetry transition、storage 写入或 loss；
+- 未提供 mirror spec 的 G1 任务必须保持原硬编码 flip 行为。
 
 ---
 
-## 阶段 7：修正 policy export / ONNX 导出
+### 阶段 7：修正 policy export / ONNX 导出
 
-### 7.1 JIT exporter
+#### 7.1 JIT exporter
 
-[HomieRL/legged_gym/legged_gym/utils/helpers.py](../HomieRL/legged_gym/legged_gym/utils/helpers.py) 中 `PolicyExporterHIM.forward()` 当前写死：
-
-```python
-obs_history[:, -76:]
-```
-
-HomieRL Elf3 单步 actor obs 是 78。应改成：
+[HomieRL/legged_gym/legged_gym/utils/helpers.py](../HomieRL/legged_gym/legged_gym/utils/helpers.py) 的 `export_policy_as_jit()` 要求传入 env config，并将 `env_cfg.env.num_one_step_observations` 传给 `PolicyExporterHIM`。`forward()` 现按该宽度取最后一步 observation：
 
 ```python
-obs_history[:, -self.num_one_step_obs:]
+obs_history[:, -self.num_one_step_observations:]
 ```
 
-`num_one_step_obs` 应从 `actor_critic` 或 env cfg 传入 exporter。
+回归验收不得重新引入 G1 单步宽度 `76` 硬编码。
 
-### 7.2 ONNX exporter
+#### 7.2 ONNX exporter
 
-[HomieRL/legged_gym/legged_gym/scripts/export_onnx.py](../HomieRL/legged_gym/legged_gym/scripts/export_onnx.py) 当前写死：
-
-```python
-dummy_input = torch.randn(1, 76 * 6, device="cpu")
-```
-
-Elf3 应为：
-
-```python
-dummy_input = torch.randn(1, 468, device="cpu")
-```
-
-更推荐从 task cfg 或模型属性中推导：
+[HomieRL/legged_gym/legged_gym/scripts/export_onnx.py](../HomieRL/legged_gym/legged_gym/scripts/export_onnx.py) 现由 `make_dummy_input()` 从 task config 推导输入：
 
 ```python
 dummy_input = torch.randn(1, env_cfg.env.num_observations, device="cpu")
 ```
 
-### 7.3 导出验收
+Elf3 的推导结果是 468；回归验收不得重新引入 `76 * 6` 或其他 task-specific 宽度。
+
+#### 7.3 导出验收
 
 导出的 Elf3 policy 应满足：
 
@@ -880,13 +857,15 @@ output shape = [batch, 12]
 
 ---
 
-## 阶段 8：MuJoCo 和 BXI ROS2 部署适配
+### 阶段 8：MuJoCo 和 BXI ROS2 部署适配
 
-### 8.1 原则
+#### 8.1 原则
 
-训练跑通之前，不把部署作为第一验收目标。部署必须在训练导出稳定后单独做 Elf3 adapter。
+训练跑通之前，不把部署作为第一验收目标。部署必须在训练导出稳定后单独做 Elf3 adapter。未来 MuJoCo 或硬件仿真模型首选在模型层将 `waist_x_joint` 物理固定为 0 rad，与 HomieRL Isaac Gym 训练资产保持相同的运动学约束。
 
-### 8.2 MuJoCoDeploy
+如果必须保留 29-joint 模型或接口，仅删除 policy observation 中的腰 roll 状态并下发 0 rad target **不等价于物理 fixed joint**。adapter 必须显式选定 hold `kp`/`kd`、torque/position limits，持续观测实际 `waist_x_joint` 偏差，定义可接受容差，并在部署前验证该容差内的运动学和 IMU 行为与训练假设一致。
+
+#### 8.2 MuJoCoDeploy
 
 当前 [MujocoDeploy/g1.yaml](../MujocoDeploy/g1.yaml) 和 [MujocoDeploy/mujoco_deploy_g1.py](../MujocoDeploy/mujoco_deploy_g1.py) 是 G1 专用：
 
@@ -906,13 +885,13 @@ MujocoDeploy/mujoco_deploy_elf3.py
 未来 adapter 的要求：
 
 - `num_obs = 468`；
-- 读取 Elf3 XML；
+- 首选读取已将 `waist_x_joint` 物理固定在 0 rad 的 Elf3 XML；
 - 根据 joint name 找 12 个腿部 joint id，不用连续前缀切片；
 - policy 输入必须使用 HomieRL Isaac Gym 的 28-active-DOF 顺序；
 - policy 输出 12 维后按 simulator joint name scatter，upper 16 active DOF 使用与训练一致的默认姿态或 upper target；
-- 如果未来 MuJoCo XML 使用原始 BXI 29-joint 模型，adapter 必须在输入端删除 `waist_x_joint` 状态，并在输出端插回 0 rad 腰 roll target。
+- 如果 MuJoCo XML 保留可动的 `waist_x_joint`，adapter 除了显式转换 28/29-joint observation/target 顺序，还必须配置 hold gains/limits，记录实际腰 roll 偏差，并通过事先定义的偏差容差和 IMU 回归验收。
 
-### 8.3 BXI ROS2 部署
+#### 8.3 BXI ROS2 部署
 
 BXI 示例 [bxi_example_demo.py](../bxi_rl_controller_ros2_example/src/bxi_example_py_elf3/bxi_example_py_elf3/bxi_example_demo.py) 已经提供：
 
@@ -924,7 +903,7 @@ BXI 示例 [bxi_example_demo.py](../bxi_rl_controller_ros2_example/src/bxi_examp
 
 Elf3 HOMIE policy 部署应新增或扩展一个 adapter：
 
-1. 从 29-joint BXI 状态中去掉 `waist_x_joint` 的位置和速度，按 HomieRL 28-active-DOF 顺序构造观测：
+1. 从 29-joint BXI 状态中去掉 `waist_x_joint` 的位置和速度，按 HomieRL 28-active-DOF 顺序构造 policy 观测；同时将实际腰 roll 状态保留在独立的安全/验证通道中：
 
 ```text
 commands 4
@@ -947,11 +926,11 @@ q_des = default_joint_pos.copy()
 q_des[leg_indices] = default_joint_pos[leg_indices] + action_scale * action
 ```
 
-4. 将 `waist_x_joint` 的状态/target 槽位显式插回 BXI index 1，并将其 target 保持在 0 rad；其他腰部和手臂保持默认姿态，或使用与训练一致的 upper-body target。
+4. 在 BXI index 1 下发 0 rad `waist_x_joint` target，但不将该 target 视为 fixed-joint 等价保证。必须显式选定 hold `kp`/`kd` 和 limits，监测实际腰 roll 偏差，超过预先定义的容差时阻止验收或触发安全处理。其他腰部和手臂保持默认姿态，或使用与训练一致的 upper-body target。
 
 5. `actuators_name`、`pos`、`vel`、`torque`、`kp`、`kd` 必须全部按 BXI `joint_name` 顺序发布。
 
-### 8.4 不要直接复用 G1 硬件部署
+#### 8.4 不要直接复用 G1 硬件部署
 
 [HomieDeploy/g1_gym_deploy/](../HomieDeploy/g1_gym_deploy/) 和 [HomieDeploy/unitree_sdk2/g1_control.cpp](../HomieDeploy/unitree_sdk2/g1_control.cpp) 是 Unitree G1 专用：
 
@@ -1192,13 +1171,13 @@ output shape: [batch, 12]
 
 ### 风险 2：G1 mirror 污染训练
 
-原因：当前 mirror 是 G1 27 DOF / 76 obs 专用，而且可能不受 `use_flip=False` 保护。
+原因：Elf3 依赖 config-driven `MirrorTransform`；如果 mirror spec 缺失却仍开启 `use_flip`，会回退到不适用 Elf3 的 G1 硬编码变换。
 
 规避：
 
-- 初期彻底 gate 掉 symmetry；
-- 训练日志中确认未调用 `flip_g1_*`；
-- 后续单独实现 Elf3 mirror。
+- 验证 Elf3 PPO config 始终提供完整 mirror spec；
+- 训练日志和 double-flip 测试确认 Elf3 使用 `MirrorTransform`，不调用 `flip_g1_*`；
+- 保留 `use_flip=False` 对所有 symmetry 路径的完整 gate。
 
 ### 风险 3：body/link 名称找不到
 
