@@ -177,6 +177,12 @@ def test_elf3_asset_is_copied_with_expected_urdf_invariants():
     assert waist_x_joint.get("type") == "fixed"
     assert waist_x_joint.find("origin").get("xyz") == "0 0 0"
     assert waist_x_joint.find("origin").get("rpy") == "0 0 0"
+    parent = waist_x_joint.find("parent")
+    child = waist_x_joint.find("child")
+    assert parent is not None
+    assert parent.get("link") == "waist_y_link"
+    assert child is not None
+    assert child.get("link") == "waist_x_link"
     assert waist_x_joint.find("axis") is None
     assert waist_x_joint.find("limit") is None
 
@@ -184,6 +190,7 @@ def test_elf3_asset_is_copied_with_expected_urdf_invariants():
     for link in [
         "torso_link",
         "imu_link",
+        "waist_x_link",
         "l_ankle_x_link",
         "r_ankle_x_link",
         "l_wrist_z_link",
@@ -216,6 +223,7 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     assert "waist_x" not in control["damping"]
 
     asset = cfg["asset"]
+    assert asset["collapse_fixed_joints"] is False
     assert asset["policy_controlled_joints"] == POLICY_JOINTS
     active_joints = _active_joint_names(ELF3_URDF)
     lower_indices = [active_joints.index(name) for name in asset["policy_controlled_joints"]]

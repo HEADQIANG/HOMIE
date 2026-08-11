@@ -93,6 +93,7 @@ class Elf3RoughCfg(LeggedRobotCfg):
     class asset(LeggedRobotCfg.asset):
         file = "{LEGGED_GYM_ROOT_DIR}/resources/robots/elf3_description/urdf/elf3.urdf"
         name = "elf3"
+        collapse_fixed_joints = False
         foot_name = "ankle_x_link"
         left_foot_name = "l_ankle_x_link"
         right_foot_name = "r_ankle_x_link"
