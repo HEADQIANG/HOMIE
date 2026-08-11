@@ -6,7 +6,6 @@ class Elf3RoughCfg(LeggedRobotCfg):
         pos = [0.0, 0.0, 0.75]
         default_joint_angles = {
             "waist_y_joint": 0.0,
-            "waist_x_joint": 0.0,
             "waist_z_joint": 0.0,
             "l_hip_y_joint": -0.4,
             "l_hip_x_joint": 0.0,
@@ -40,7 +39,6 @@ class Elf3RoughCfg(LeggedRobotCfg):
         control_type = "M"
         stiffness = {
             "waist_y": 500,
-            "waist_x": 500,
             "waist_z": 300,
             "hip_y": 300,
             "hip_x": 100,
@@ -58,7 +56,6 @@ class Elf3RoughCfg(LeggedRobotCfg):
         }
         damping = {
             "waist_y": 3,
-            "waist_x": 3,
             "waist_z": 3,
             "hip_y": 2.5,
             "hip_x": 2,
@@ -246,7 +243,7 @@ class Elf3RoughCfg(LeggedRobotCfg):
     class env(LeggedRobotCfg.env):
         num_envs = 4096
         num_actions = 12
-        num_dofs = 29
+        num_dofs = 28
         num_one_step_observations = 2 * num_dofs + 10 + num_actions
         num_one_step_privileged_obs = num_one_step_observations + 3
         num_actor_history = 6
@@ -283,37 +280,35 @@ class Elf3RoughCfgPPO(LeggedRobotCfgPPO):
             "dof_mirror_indices": [
                 0,
                 1,
-                2,
+                8,
                 9,
                 10,
                 11,
                 12,
                 13,
-                14,
+                2,
                 3,
                 4,
                 5,
                 6,
                 7,
-                8,
+                21,
                 22,
                 23,
                 24,
                 25,
                 26,
                 27,
-                28,
+                14,
                 15,
                 16,
                 17,
                 18,
                 19,
                 20,
-                21,
             ],
             "dof_mirror_signs": [
                 1,
-                -1,
                 -1,
                 1,
                 -1,

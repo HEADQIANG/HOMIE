@@ -49,14 +49,14 @@ class ExportDimensionTest(unittest.TestCase):
         helpers = _load_module("helpers_under_test", "legged_gym/utils/helpers.py")
         exporter = helpers.PolicyExporterHIM(
             _ActorCritic(),
-            num_one_step_observations=80,
+            num_one_step_observations=78,
         )
 
-        obs_history = torch.arange(2 * 480, dtype=torch.float32).reshape(2, 480)
+        obs_history = torch.arange(2 * 468, dtype=torch.float32).reshape(2, 468)
         actor_input = exporter(obs_history)
 
-        self.assertEqual(actor_input.shape, (2, 85))
-        torch.testing.assert_close(actor_input[:, :80], obs_history[:, -80:])
+        self.assertEqual(actor_input.shape, (2, 83))
+        torch.testing.assert_close(actor_input[:, :78], obs_history[:, -78:])
 
     def test_onnx_dummy_input_uses_env_observation_width(self):
         export_onnx = _load_module(
@@ -64,12 +64,12 @@ class ExportDimensionTest(unittest.TestCase):
             "legged_gym/scripts/export_onnx.py",
         )
         env_cfg = types.SimpleNamespace(
-            env=types.SimpleNamespace(num_observations=480),
+            env=types.SimpleNamespace(num_observations=468),
         )
 
         dummy_input = export_onnx.make_dummy_input(env_cfg)
 
-        self.assertEqual(dummy_input.shape, (1, 480))
+        self.assertEqual(dummy_input.shape, (1, 468))
 
 
 if __name__ == "__main__":

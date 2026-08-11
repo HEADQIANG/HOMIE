@@ -74,12 +74,10 @@
       </geometry>
     </collision> -->
   </link>
-  <joint name="waist_x_joint" type="revolute">
+  <joint name="waist_x_joint" type="fixed">
     <origin xyz="0 0 0" rpy="0 0 0"/>
     <parent link="waist_y_link"/>
     <child link="waist_x_link"/>
-    <axis xyz="1 0 0"/>
-    <limit lower="-0.2618" upper="0.2618" effort="100" velocity="20"/>
   </joint>
   <link name="waist_z_link">
     <inertial>

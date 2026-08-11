@@ -16,7 +16,6 @@ if str(RSL_RL) not in sys.path:
 
 ELF3_JOINTS = [
     "waist_y_joint",
-    "waist_x_joint",
     "waist_z_joint",
     "l_hip_y_joint",
     "l_hip_x_joint",
@@ -46,42 +45,40 @@ ELF3_JOINTS = [
     "r_wrist_z_joint",
 ]
 
-POLICY_JOINTS = ELF3_JOINTS[3:15]
-UPPER_INDICES = [0, 1, 2, *range(15, 29)]
+POLICY_JOINTS = ELF3_JOINTS[2:14]
+UPPER_INDICES = [0, 1, *range(14, 28)]
 ELF3_DOF_MIRROR_INDICES = [
     0,
     1,
-    2,
+    8,
     9,
     10,
     11,
     12,
     13,
-    14,
+    2,
     3,
     4,
     5,
     6,
     7,
-    8,
+    21,
     22,
     23,
     24,
     25,
     26,
     27,
-    28,
+    14,
     15,
     16,
     17,
     18,
     19,
     20,
-    21,
 ]
 ELF3_DOF_MIRROR_SIGNS = [
     1,
-    -1,
     -1,
     1,
     -1,
@@ -175,6 +172,14 @@ def test_elf3_asset_is_copied_with_expected_urdf_invariants():
     root = ET.parse(ELF3_URDF).getroot()
     assert _active_joint_names(ELF3_URDF) == ELF3_JOINTS
 
+    waist_x_joint = root.find("./joint[@name='waist_x_joint']")
+    assert waist_x_joint is not None
+    assert waist_x_joint.get("type") == "fixed"
+    assert waist_x_joint.find("origin").get("xyz") == "0 0 0"
+    assert waist_x_joint.find("origin").get("rpy") == "0 0 0"
+    assert waist_x_joint.find("axis") is None
+    assert waist_x_joint.find("limit") is None
+
     link_names = {link.get("name") for link in root.findall("link")}
     for link in [
         "torso_link",
@@ -196,12 +201,19 @@ def test_elf3_asset_is_copied_with_expected_urdf_invariants():
 def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     cfg = _load_class_attrs(ELF3_CFG, "Elf3RoughCfg")
     env = cfg["env"]
-    assert env["num_dofs"] == 29
+    assert env["num_dofs"] == 28
     assert env["num_actions"] == 12
-    assert env["num_one_step_observations"] == 80
-    assert env["num_observations"] == 480
-    assert env["num_one_step_privileged_obs"] == 83
-    assert env["num_privileged_obs"] == 83
+    assert env["num_one_step_observations"] == 78
+    assert env["num_observations"] == 468
+    assert env["num_one_step_privileged_obs"] == 81
+    assert env["num_privileged_obs"] == 81
+
+    init_state = cfg["init_state"]
+    assert "waist_x_joint" not in init_state["default_joint_angles"]
+
+    control = cfg["control"]
+    assert "waist_x" not in control["stiffness"]
+    assert "waist_x" not in control["damping"]
 
     asset = cfg["asset"]
     assert asset["policy_controlled_joints"] == POLICY_JOINTS
@@ -209,7 +221,7 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     lower_indices = [active_joints.index(name) for name in asset["policy_controlled_joints"]]
     upper_indices = [idx for idx in range(len(active_joints)) if idx not in lower_indices]
 
-    assert lower_indices == list(range(3, 15))
+    assert lower_indices == list(range(2, 14))
     assert upper_indices == UPPER_INDICES
     assert asset["upper_body_link"] == "torso_link"
     assert asset["imu_link"] == "imu_link"
@@ -251,20 +263,19 @@ def test_legged_robot_uses_explicit_lower_upper_indices_not_g1_prefix_slices():
 
 
 def test_elf3_policy_action_scatter_targets_only_leg_dofs():
-    lower_indices = torch.tensor(list(range(3, 15)), dtype=torch.long)
+    lower_indices = torch.tensor(list(range(2, 14)), dtype=torch.long)
     upper_indices = torch.tensor(UPPER_INDICES, dtype=torch.long)
     policy_actions = torch.arange(12, dtype=torch.float).unsqueeze(0)
     current_upper_actions = -torch.arange(len(UPPER_INDICES), dtype=torch.float).unsqueeze(0)
 
-    full_actions = torch.zeros(1, 29)
+    full_actions = torch.zeros(1, 28)
     full_actions[:, lower_indices] = policy_actions
     full_actions[:, upper_indices] = current_upper_actions
 
-    assert torch.equal(full_actions[:, 3:15], policy_actions)
+    assert torch.equal(full_actions[:, 2:14], policy_actions)
     assert torch.equal(full_actions[:, upper_indices], current_upper_actions)
     assert full_actions[0, 0].item() == 0.0
     assert full_actions[0, 1].item() == -1.0
-    assert full_actions[0, 2].item() == -2.0
 
 
 def test_elf3_mirror_transform_double_flip_restores_obs_and_actions():
@@ -279,14 +290,14 @@ def test_elf3_mirror_transform_double_flip_restores_obs_and_actions():
             "obs_mirror_signs": [1, -1, -1, 1, -1, 1, -1, 1, -1, 1],
             "critic_tail_mirror_signs": [1, -1, 1],
         },
-        num_one_step_obs=80,
-        num_one_step_critic_obs=83,
+        num_one_step_obs=78,
+        num_one_step_critic_obs=81,
         actor_history_length=6,
         critic_history_length=1,
         device="cpu",
     )
-    actor_obs = torch.arange(2 * 480, dtype=torch.float).view(2, 480)
-    critic_obs = torch.arange(2 * 83, dtype=torch.float).view(2, 83)
+    actor_obs = torch.arange(2 * 468, dtype=torch.float).view(2, 468)
+    critic_obs = torch.arange(2 * 81, dtype=torch.float).view(2, 81)
     actions = torch.arange(2 * 12, dtype=torch.float).view(2, 12)
 
     assert torch.equal(mirror.flip_actor_obs(mirror.flip_actor_obs(actor_obs)), actor_obs)
@@ -306,13 +317,13 @@ def test_elf3_mirror_transform_maps_one_step_layout_with_expected_signs():
             "obs_mirror_signs": [1, -1, -1, 1, -1, 1, -1, 1, -1, 1],
             "critic_tail_mirror_signs": [1, -1, 1],
         },
-        num_one_step_obs=80,
-        num_one_step_critic_obs=83,
+        num_one_step_obs=78,
+        num_one_step_critic_obs=81,
         actor_history_length=1,
         critic_history_length=1,
         device="cpu",
     )
-    one_step = torch.arange(80, dtype=torch.float).unsqueeze(0)
+    one_step = torch.arange(78, dtype=torch.float).unsqueeze(0)
     flipped = mirror.flip_actor_obs(one_step)
     expected = torch.zeros_like(one_step)
     obs_signs = torch.tensor([1, -1, -1, 1, -1, 1, -1, 1, -1, 1], dtype=torch.float)
@@ -322,9 +333,9 @@ def test_elf3_mirror_transform_maps_one_step_layout_with_expected_signs():
     action_signs = torch.tensor(ELF3_ACTION_MIRROR_SIGNS, dtype=torch.float)
 
     expected[:, :10] = one_step[:, :10] * obs_signs
-    expected[:, 10:39] = one_step[:, 10 + dof_indices] * dof_signs
-    expected[:, 39:68] = one_step[:, 39 + dof_indices] * dof_signs
-    expected[:, 68:80] = one_step[:, 68 + action_indices] * action_signs
+    expected[:, 10:38] = one_step[:, 10 + dof_indices] * dof_signs
+    expected[:, 38:66] = one_step[:, 38 + dof_indices] * dof_signs
+    expected[:, 66:78] = one_step[:, 66 + action_indices] * action_signs
 
     assert torch.equal(flipped, expected)
 
