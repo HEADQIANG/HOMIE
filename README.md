@@ -146,14 +146,14 @@ python legged_gym/legged_gym/scripts/play.py \
   --checkpoint 15800 \
   --rl_device cuda:0 \
   --height_trajectory \
-  --height_start 0.74 \
-  --height_min 0.24 \
+  --height_start 1.0 \
+  --height_min 0.25 \
   --height_initial_hold_s 1 \
   --height_down_s 3 \
   --height_low_hold_s 1 \
   --height_up_s 3 \
   --freeze_upper_body
 
-该命令让 ELF3 在 `0.74 m` 站稳 `1 s`，用 `3 s` 下蹲到 `0.24 m`，保持
-`1 s` 后再用 `3 s` 站回 `0.74 m`，随后保持站立。`--freeze_upper_body`
+该命令让 ELF3 在 `1.0 m` 站稳 `1 s`，用 `3 s` 下蹲到 `0.25 m`，保持
+`1 s` 后再用 `3 s` 站回 `1.0 m`，随后保持站立。`--freeze_upper_body`
 会让腰部和双臂保持配置中的默认关节位置。
