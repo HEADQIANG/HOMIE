@@ -53,6 +53,28 @@ def validate_height_trajectory(
         raise ValueError("up_s must be positive")
 
 
+def set_policy_commands(
+    *,
+    commands,
+    actor_obs,
+    actor_proprioceptive_obs_length,
+    one_step_obs,
+    command_scale,
+    x_vel,
+    y_vel,
+    yaw_vel,
+    height,
+):
+    commands[:, 0] = x_vel
+    commands[:, 1] = y_vel
+    commands[:, 2] = yaw_vel
+    commands[:, 4] = height
+
+    latest_obs_start = actor_proprioceptive_obs_length - one_step_obs
+    actor_obs[:, latest_obs_start:latest_obs_start + 3] = commands[:, :3] * command_scale
+    actor_obs[:, latest_obs_start + 3] = commands[:, 4]
+
+
 def height_at_time(
     *,
     elapsed_s,

@@ -377,7 +377,9 @@ def test_elf3_play_exposes_one_shot_height_trajectory_cli():
     assert "training_height_bounds(" in source
     assert "validate_height_trajectory(" in source
     assert "height_at_time(" in source
-    assert "next_step * env.dt" in source
+    assert "elapsed_s=step * env.dt" in source
+    assert "set_policy_commands(" in source
+    assert source.index("set_policy_commands(") < source.index("actions = policy(")
 
 
 def test_elf3_play_uses_deterministic_inference_configuration():

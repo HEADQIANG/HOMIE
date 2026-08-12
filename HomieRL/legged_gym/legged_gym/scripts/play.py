@@ -38,6 +38,7 @@ from legged_gym.envs import *
 from legged_gym.utils import  get_args, export_policy_as_jit, task_registry, Logger
 from legged_gym.utils.height_trajectory import (
     height_at_time,
+    set_policy_commands,
     training_height_bounds,
     validate_height_trajectory,
 )
@@ -163,11 +164,10 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
     camera_direction = np.array(env_cfg.viewer.lookat) - np.array(env_cfg.viewer.pos)
     obs, _ = env.reset()
     for step in range(10*int(env.max_episode_length)):
-        next_step = step + 1
         command_height = height_start
         if args.height_trajectory:
             command_height = height_at_time(
-                elapsed_s=next_step * env.dt,
+                elapsed_s=step * env.dt,
                 height_start=height_start,
                 height_min=height_min,
                 initial_hold_s=args.height_initial_hold_s,
@@ -175,11 +175,18 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
                 low_hold_s=args.height_low_hold_s,
                 up_s=args.height_up_s,
             )
+        set_policy_commands(
+            commands=env.commands,
+            actor_obs=obs,
+            actor_proprioceptive_obs_length=env.actor_proprioceptive_obs_length,
+            one_step_obs=env.num_one_step_obs,
+            command_scale=env.commands_scale,
+            x_vel=x_vel,
+            y_vel=y_vel,
+            yaw_vel=yaw_vel,
+            height=command_height,
+        )
         actions = policy(obs.detach())
-        env.commands[:, 0] = x_vel
-        env.commands[:, 1] = y_vel
-        env.commands[:, 2] = yaw_vel
-        env.commands[:, 4] = command_height
         obs, _, _, _, _, _, _ = env.step(actions.detach())
         if MOVE_CAMERA:
             camera_position += camera_vel * env.dt

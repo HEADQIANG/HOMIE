@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 
 import pytest
+import torch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,3 +137,32 @@ def test_validate_height_trajectory_rejects_non_finite_parameters(overrides, mes
 
     with pytest.raises(ValueError, match=message):
         trajectory.validate_height_trajectory(**params)
+
+
+def test_set_policy_commands_updates_environment_and_latest_observation_only():
+    trajectory = _load_trajectory_module()
+    commands = torch.full((2, 5), -99.0)
+    actor_obs = torch.arange(2 * 14, dtype=torch.float32).reshape(2, 14)
+    original_obs = actor_obs.clone()
+    command_scale = torch.tensor([2.0, 3.0, 4.0])
+
+    trajectory.set_policy_commands(
+        commands=commands,
+        actor_obs=actor_obs,
+        actor_proprioceptive_obs_length=12,
+        one_step_obs=6,
+        command_scale=command_scale,
+        x_vel=0.1,
+        y_vel=-0.2,
+        yaw_vel=0.3,
+        height=0.49,
+    )
+
+    torch.testing.assert_close(commands[:, :3], torch.tensor([[0.1, -0.2, 0.3]]).repeat(2, 1))
+    torch.testing.assert_close(commands[:, 4], torch.full((2,), 0.49))
+    torch.testing.assert_close(actor_obs[:, :6], original_obs[:, :6])
+    torch.testing.assert_close(
+        actor_obs[:, 6:10],
+        torch.tensor([[0.2, -0.6, 1.2, 0.49]]).repeat(2, 1),
+    )
+    torch.testing.assert_close(actor_obs[:, 10:], original_obs[:, 10:])
