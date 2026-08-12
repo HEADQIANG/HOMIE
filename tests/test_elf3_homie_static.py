@@ -231,6 +231,8 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     assert env["num_observations"] == 468
     assert env["num_one_step_privileged_obs"] == 81
     assert env["num_privileged_obs"] == 81
+    assert cfg["commands"]["ranges"]["height"] == [-0.75, 0.0]
+    assert cfg["rewards"]["base_height_target"] == 1.0
 
     init_state = cfg["init_state"]
     assert "waist_x_joint" not in init_state["default_joint_angles"]

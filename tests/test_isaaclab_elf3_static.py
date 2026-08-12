@@ -220,6 +220,8 @@ def test_isaaclab_env_cfg_matches_first_training_dimensions():
     assert cfg["observation_space"] == 480
     assert cfg["state_space"] == 83
     assert cfg["terminate_on_torso_contact"] is False
+    assert cfg["base_height_target"] == 1.0
+    assert cfg["height_range"] == (-0.75, 0.0)
 
 
 def test_isaaclab_rsl_rl_cfg_is_standard_ppo_without_symmetry():

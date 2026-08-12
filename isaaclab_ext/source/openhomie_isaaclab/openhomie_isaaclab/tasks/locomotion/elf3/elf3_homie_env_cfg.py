@@ -199,7 +199,7 @@ class Elf3HomieEnvCfg(DirectRLEnvCfg):
     ang_vel_scale = 0.5
     dof_pos_scale = 1.0
     dof_vel_scale = 0.05
-    base_height_target = 0.74
+    base_height_target = 1.0
     tracking_sigma = 0.25
     torso_contact_threshold = 10.0
     terminate_on_torso_contact = False
@@ -207,7 +207,7 @@ class Elf3HomieEnvCfg(DirectRLEnvCfg):
     lin_vel_x_range = (-0.8, 1.2)
     lin_vel_y_range = (-0.5, 0.5)
     ang_vel_yaw_range = (-0.8, 0.8)
-    height_range = (-0.5, 0.0)
+    height_range = (-0.75, 0.0)
 
     tracking_x_vel_reward_scale = 1.5
     tracking_y_vel_reward_scale = 1.0

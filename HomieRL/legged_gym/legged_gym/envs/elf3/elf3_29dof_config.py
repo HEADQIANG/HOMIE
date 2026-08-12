@@ -88,7 +88,7 @@ class Elf3RoughCfg(LeggedRobotCfg):
             lin_vel_y = [-0.5, 0.5]
             ang_vel_yaw = [-0.8, 0.8]
             heading = [-3.14, 3.14]
-            height = [-0.5, 0.0]
+            height = [-0.75, 0.0]
 
     class asset(LeggedRobotCfg.asset):
         file = "{LEGGED_GYM_ROOT_DIR}/resources/robots/elf3_description/urdf/elf3.urdf"
@@ -232,7 +232,7 @@ class Elf3RoughCfg(LeggedRobotCfg):
         soft_dof_pos_limit = 0.975
         soft_dof_vel_limit = 0.80
         soft_torque_limit = 0.95
-        base_height_target = 0.74
+        base_height_target = 1.0
         max_contact_force = 400.0
         least_feet_distance = 0.2
         least_feet_distance_lateral = 0.2
