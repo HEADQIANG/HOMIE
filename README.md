@@ -135,12 +135,25 @@ python legged_gym/legged_gym/scripts/train.py \
   --rl_device cuda:0
 
 ## 推理命令
-cd /home/air/yuelk/HOMIE/HomieRL
+conda activate homie
+cd /home/hpf/yuelk/HOMIE_ELF3/HomieRL
 
 python legged_gym/legged_gym/scripts/play.py \
   --task elf3 \
-  --num_envs 32 \
+  --num_envs 1 \
   --resume \
-  --load_run Jul08_16-27-50_elf3_homie \
-  --checkpoint 600 \
-  --rl_device cuda:0
+  --load_run Aug11_21-10-09_elf3_homie \
+  --checkpoint 15800 \
+  --rl_device cuda:0 \
+  --height_trajectory \
+  --height_start 0.74 \
+  --height_min 0.24 \
+  --height_initial_hold_s 1 \
+  --height_down_s 3 \
+  --height_low_hold_s 1 \
+  --height_up_s 3 \
+  --freeze_upper_body
+
+该命令让 ELF3 在 `0.74 m` 站稳 `1 s`，用 `3 s` 下蹲到 `0.24 m`，保持
+`1 s` 后再用 `3 s` 站回 `0.74 m`，随后保持站立。`--freeze_upper_body`
+会让腰部和双臂保持配置中的默认关节位置。

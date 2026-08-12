@@ -116,7 +116,11 @@ class LeggedRobot(BaseTask):
             actions (torch.Tensor): Tensor of shape (num_envs, num_actions_per_env)
         """
         clip_actions = self.cfg.normalization.clip_actions
-        if (self.common_step_counter % self.cfg.domain_rand.upper_interval == 0):
+        if self.cfg.env.freeze_upper_body:
+            self.random_upper_actions.zero_()
+            self.current_upper_actions.zero_()
+            self.delta_upper_actions.zero_()
+        elif (self.common_step_counter % self.cfg.domain_rand.upper_interval == 0):
             # (NOTE) implementation of upper-body curriculum
             self.random_upper_ratio = min(self.action_curriculum_ratio, 1.0)
             uu = torch.rand(self.num_envs, self.num_upper_dof, device=self.device)
@@ -127,7 +131,8 @@ class LeggedRobot(BaseTask):
             upper_action_max = self.action_max[:, self.upper_dof_indices]
             self.random_upper_actions = ((upper_action_min * (rand_pos >= 0)) + (upper_action_max * (rand_pos < 0) ))* self.random_joint_ratio
             self.delta_upper_actions = (self.random_upper_actions - self.current_upper_actions) / (self.cfg.domain_rand.upper_interval)
-        self.current_upper_actions += self.delta_upper_actions
+        if not self.cfg.env.freeze_upper_body:
+            self.current_upper_actions += self.delta_upper_actions
         self.policy_actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
         full_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device)
         full_actions[:, self.lower_dof_indices] = self.policy_actions
@@ -532,6 +537,9 @@ class LeggedRobot(BaseTask):
         Args:
             env_ids (List[int]): Environments ids for which new commands are needed
         """
+        if not self.cfg.commands.use_random:
+            return
+
         set_x = torch.rand(len(env_ids), 1).to(self.device)
         is_height = set_x < 1/3
         is_vel = set_x > 1/2

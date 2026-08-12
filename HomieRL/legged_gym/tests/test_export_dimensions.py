@@ -10,15 +10,15 @@ import torch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _install_isaacgym_stub():
+def _install_isaacgym_stub(parse_arguments=None):
     isaacgym = types.ModuleType("isaacgym")
     isaacgym.gymapi = types.SimpleNamespace()
-    isaacgym.gymutil = types.SimpleNamespace()
+    isaacgym.gymutil = types.SimpleNamespace(parse_arguments=parse_arguments)
     sys.modules["isaacgym"] = isaacgym
 
 
-def _load_module(module_name, relative_path):
-    _install_isaacgym_stub()
+def _load_module(module_name, relative_path, parse_arguments=None):
+    _install_isaacgym_stub(parse_arguments=parse_arguments)
     sys.path.insert(0, str(PROJECT_ROOT))
     module_path = PROJECT_ROOT / relative_path
     spec = importlib.util.spec_from_file_location(module_name, module_path)
@@ -45,6 +45,28 @@ class _ActorCritic:
 
 
 class ExportDimensionTest(unittest.TestCase):
+    def test_get_args_appends_script_parameters_without_mutating_input(self):
+        captured = {}
+
+        def parse_arguments(**kwargs):
+            captured.update(kwargs)
+            return types.SimpleNamespace(rl_device="cuda:0")
+
+        helpers = _load_module(
+            "helpers_args_under_test",
+            "legged_gym/utils/helpers.py",
+            parse_arguments=parse_arguments,
+        )
+        script_parameters = [{"name": "--height_trajectory", "action": "store_true"}]
+
+        args = helpers.get_args(custom_parameters=script_parameters)
+
+        parameter_names = [parameter["name"] for parameter in captured["custom_parameters"]]
+        self.assertIn("--task", parameter_names)
+        self.assertEqual(parameter_names[-1], "--height_trajectory")
+        self.assertEqual(script_parameters, [{"name": "--height_trajectory", "action": "store_true"}])
+        self.assertEqual(args.sim_device, "cuda:0")
+
     def test_him_exporter_uses_configured_one_step_observation_width(self):
         helpers = _load_module("helpers_under_test", "legged_gym/utils/helpers.py")
         exporter = helpers.PolicyExporterHIM(

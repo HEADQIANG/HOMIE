@@ -41,6 +41,7 @@ class LeggedRobotCfg(BaseConfig):
         num_privileged_obs = num_critic_history * num_one_step_privileged_obs + 187
         num_actions = 12
         action_curriculum = False
+        freeze_upper_body = False
         env_spacing = 3.  # not used with heightfields/trimeshes 
         send_timeouts = True # send time out information to the algorithm
         episode_length_s = 20 # episode length in seconds
@@ -75,6 +76,7 @@ class LeggedRobotCfg(BaseConfig):
         max_curriculum = 3.0
         num_commands = 4 # default: lin_vel_x, lin_vel_y, ang_vel_yaw, heading (in heading mode ang_vel_yaw is recomputed from heading error)
         resampling_time = 10. # time before command are changed[s]
+        use_random = True
         heading_command = True # if true: sample heading command, if false: sample ang_vel_yaw
         heading_to_ang_vel = False # if true: compute ang vel command from heading error
         class ranges:

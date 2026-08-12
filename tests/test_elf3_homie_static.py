@@ -11,6 +11,9 @@ LEGGED_GYM = ROOT / "HomieRL" / "legged_gym"
 RSL_RL = ROOT / "HomieRL" / "rsl_rl"
 ELF3_URDF = LEGGED_GYM / "resources" / "robots" / "elf3_description" / "urdf" / "elf3.urdf"
 ELF3_CFG = LEGGED_GYM / "legged_gym" / "envs" / "elf3" / "elf3_29dof_config.py"
+BASE_CFG = LEGGED_GYM / "legged_gym" / "envs" / "base" / "legged_robot_config.py"
+LEGGED_ROBOT = LEGGED_GYM / "legged_gym" / "envs" / "base" / "legged_robot.py"
+PLAY_SCRIPT = LEGGED_GYM / "legged_gym" / "scripts" / "play.py"
 if str(RSL_RL) not in sys.path:
     sys.path.insert(0, str(RSL_RL))
 
@@ -259,7 +262,7 @@ def test_elf3_task_is_registered_without_replacing_g1():
 
 
 def test_legged_robot_uses_explicit_lower_upper_indices_not_g1_prefix_slices():
-    source = (LEGGED_GYM / "legged_gym" / "envs" / "base" / "legged_robot.py").read_text()
+    source = LEGGED_ROBOT.read_text()
     assert "policy_controlled_joints" in source
     assert "lower_dof_indices" in source
     assert "upper_dof_indices" in source
@@ -268,6 +271,72 @@ def test_legged_robot_uses_explicit_lower_upper_indices_not_g1_prefix_slices():
     assert 'dof_props["driveMode"][12:]' not in source
     assert "left_hand_palm_link" not in source
     assert "right_hand_palm_link" not in source
+
+
+def test_training_defaults_keep_command_sampling_and_upper_curriculum_enabled():
+    config_source = _find_class_source(BASE_CFG, "LeggedRobotCfg")
+
+    assert "use_random = True" in config_source
+    assert "freeze_upper_body = False" in config_source
+
+
+def test_legged_robot_can_disable_command_sampling_and_freeze_upper_body():
+    source = LEGGED_ROBOT.read_text()
+
+    assert "if not self.cfg.commands.use_random:" in source
+    assert "if self.cfg.env.freeze_upper_body:" in source
+    assert "self.random_upper_actions.zero_()" in source
+    assert "self.current_upper_actions.zero_()" in source
+    assert "self.delta_upper_actions.zero_()" in source
+
+
+def test_elf3_play_exposes_one_shot_height_trajectory_cli():
+    source = PLAY_SCRIPT.read_text()
+
+    for parameter in [
+        "--height_trajectory",
+        "--height_start",
+        "--height_min",
+        "--height_initial_hold_s",
+        "--height_down_s",
+        "--height_low_hold_s",
+        "--height_up_s",
+        "--freeze_upper_body",
+    ]:
+        assert parameter in source
+    assert "get_args(custom_parameters=PLAY_CUSTOM_PARAMETERS)" in source
+    assert "training_height_bounds(" in source
+    assert "validate_height_trajectory(" in source
+    assert "height_at_time(" in source
+    assert "next_step * env.dt" in source
+
+
+def test_elf3_play_uses_deterministic_inference_configuration():
+    source = PLAY_SCRIPT.read_text()
+
+    assert "env_cfg.commands.use_random = False" in source
+    assert "env_cfg.env.freeze_upper_body = args.freeze_upper_body" in source
+    assert "env.action_curriculum_ratio = 0.0" in source
+    for setting in [
+        "randomize_joint_injection",
+        "randomize_actuation_offset",
+        "randomize_payload_mass",
+        "randomize_com_displacement",
+        "randomize_body_displacement",
+        "randomize_link_mass",
+        "randomize_friction",
+        "randomize_restitution",
+        "randomize_kp",
+        "randomize_kd",
+        "randomize_initial_joint_pos",
+        "push_robots",
+        "delay",
+    ]:
+        assert f"env_cfg.domain_rand.{setting} = False" in source
+    assert "obs, _ = env.reset()" in source
+    assert "x_vel=0.0" in source
+    assert "y_vel=0.0" in source
+    assert "yaw_vel=0.0" in source
 
 
 def test_elf3_policy_action_scatter_targets_only_leg_dofs():

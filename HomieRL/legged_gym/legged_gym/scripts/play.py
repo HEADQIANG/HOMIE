@@ -36,9 +36,46 @@ import onnxruntime as ort
 import isaacgym
 from legged_gym.envs import *
 from legged_gym.utils import  get_args, export_policy_as_jit, task_registry, Logger
+from legged_gym.utils.height_trajectory import (
+    height_at_time,
+    training_height_bounds,
+    validate_height_trajectory,
+)
 
 import numpy as np
 import torch
+
+
+PLAY_CUSTOM_PARAMETERS = [
+    {
+        "name": "--height_trajectory",
+        "action": "store_true",
+        "default": False,
+        "help": "Run one smooth crouch-and-stand height trajectory.",
+    },
+    {
+        "name": "--height_start",
+        "type": float,
+        "default": None,
+        "help": "Starting and final height in meters. Defaults to base_height_target.",
+    },
+    {
+        "name": "--height_min",
+        "type": float,
+        "default": None,
+        "help": "Minimum height in meters. Defaults to the trained lower bound.",
+    },
+    {"name": "--height_initial_hold_s", "type": float, "default": 1.0},
+    {"name": "--height_down_s", "type": float, "default": 3.0},
+    {"name": "--height_low_hold_s", "type": float, "default": 1.0},
+    {"name": "--height_up_s", "type": float, "default": 3.0},
+    {
+        "name": "--freeze_upper_body",
+        "action": "store_true",
+        "default": False,
+        "help": "Hold waist and arm joints at their configured default positions.",
+    },
+]
 
 
 def load_policy():
@@ -56,9 +93,25 @@ def load_onnx_policy():
         return torch.tensor(ort_outs[0], device="cuda:0")
     return run_inference
 
-def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0, height=0.74):
+def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
 
     env_cfg, train_cfg = task_registry.get_cfgs(name=args.task)
+    training_height_min, training_height_max = training_height_bounds(
+        base_height_target=env_cfg.rewards.base_height_target,
+        height_offsets=env_cfg.commands.ranges.height,
+    )
+    height_start = env_cfg.rewards.base_height_target if args.height_start is None else args.height_start
+    height_min = training_height_min if args.height_min is None else args.height_min
+    validate_height_trajectory(
+        height_start=height_start,
+        height_min=height_min,
+        initial_hold_s=args.height_initial_hold_s,
+        down_s=args.height_down_s,
+        low_hold_s=args.height_low_hold_s,
+        up_s=args.height_up_s,
+        training_height_min=training_height_min,
+        training_height_max=training_height_max,
+    )
     env_cfg.env.num_envs = min(env_cfg.env.num_envs, 50)
     env_cfg.terrain.num_rows = 10
     env_cfg.terrain.num_cols = 8
@@ -69,20 +122,29 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0, height=0.74):
     env_cfg.domain_rand.push_robots = False
     env_cfg.domain_rand.disturbance = False
     env_cfg.domain_rand.randomize_payload_mass = False
+    env_cfg.domain_rand.randomize_com_displacement = False
     env_cfg.domain_rand.randomize_body_displacement = False
+    env_cfg.domain_rand.randomize_link_mass = False
+    env_cfg.domain_rand.randomize_restitution = False
+    env_cfg.domain_rand.randomize_kp = False
+    env_cfg.domain_rand.randomize_kd = False
+    env_cfg.domain_rand.randomize_initial_joint_pos = False
+    env_cfg.domain_rand.randomize_joint_injection = False
+    env_cfg.domain_rand.randomize_actuation_offset = False
+    env_cfg.domain_rand.delay = False
     env_cfg.commands.heading_command = False
     env_cfg.commands.use_random = False
     env_cfg.terrain.mesh_type = 'plane'
     env_cfg.asset.self_collision = 0
     env_cfg.env.upper_teleop = False
+    env_cfg.env.freeze_upper_body = args.freeze_upper_body
     # prepare environment
     env, _ = task_registry.make_env(name=args.task, args=args, env_cfg=env_cfg)
     env.commands[:, 0] = x_vel
     env.commands[:, 1] = y_vel
     env.commands[:, 2] = yaw_vel
-    env.commands[:, 4] = height
-    env.action_curriculum_ratio = 1.0
-    obs = env.get_observations()
+    env.commands[:, 4] = height_start
+    env.action_curriculum_ratio = 0.0
     # load policy
     train_cfg.runner.resume = True
     ppo_runner, train_cfg = task_registry.make_alg_runner(env=env, name=args.task, args=args, train_cfg=train_cfg)
@@ -98,14 +160,25 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0, height=0.74):
     camera_position = np.array(env_cfg.viewer.pos, dtype=np.float64)
     camera_vel = np.array([1., 1., 0.])
     camera_direction = np.array(env_cfg.viewer.lookat) - np.array(env_cfg.viewer.pos)
-    env.reset_idx(torch.arange(env.num_envs).to("cuda:0"))
-    for _ in range(10*int(env.max_episode_length)):
-        env.action_curriculum_ratio = 1.0
+    obs, _ = env.reset()
+    for step in range(10*int(env.max_episode_length)):
+        next_step = step + 1
+        command_height = height_start
+        if args.height_trajectory:
+            command_height = height_at_time(
+                elapsed_s=next_step * env.dt,
+                height_start=height_start,
+                height_min=height_min,
+                initial_hold_s=args.height_initial_hold_s,
+                down_s=args.height_down_s,
+                low_hold_s=args.height_low_hold_s,
+                up_s=args.height_up_s,
+            )
         actions = policy(obs.detach())
         env.commands[:, 0] = x_vel
         env.commands[:, 1] = y_vel
         env.commands[:, 2] = yaw_vel
-        env.commands[:, 4] = height
+        env.commands[:, 4] = command_height
         obs, _, _, _, _, _, _ = env.step(actions.detach())
         if MOVE_CAMERA:
             camera_position += camera_vel * env.dt
@@ -115,5 +188,5 @@ if __name__ == '__main__':
     EXPORT_POLICY = True
     RECORD_FRAMES = False
     MOVE_CAMERA = False
-    args = get_args()
-    play(args, x_vel=0., y_vel=0., yaw_vel=0., height=0.24)
+    args = get_args(custom_parameters=PLAY_CUSTOM_PARAMETERS)
+    play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0)
