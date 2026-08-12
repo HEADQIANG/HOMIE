@@ -116,23 +116,7 @@ class LeggedRobot(BaseTask):
             actions (torch.Tensor): Tensor of shape (num_envs, num_actions_per_env)
         """
         clip_actions = self.cfg.normalization.clip_actions
-        if self.cfg.env.freeze_upper_body:
-            self.random_upper_actions.zero_()
-            self.current_upper_actions.zero_()
-            self.delta_upper_actions.zero_()
-        elif (self.common_step_counter % self.cfg.domain_rand.upper_interval == 0):
-            # (NOTE) implementation of upper-body curriculum
-            self.random_upper_ratio = min(self.action_curriculum_ratio, 1.0)
-            uu = torch.rand(self.num_envs, self.num_upper_dof, device=self.device)
-            self.random_upper_ratio = -1.0 / (20 * (1-self.random_upper_ratio*0.99))*torch.log(1 - uu + uu * np.exp(-20 * (1-self.random_upper_ratio*0.99)))
-            self.random_joint_ratio = self.random_upper_ratio * torch.rand(self.num_envs, self.num_upper_dof).to(self.device)
-            rand_pos = torch.rand(self.num_envs, self.num_upper_dof, device=self.device) - 0.5
-            upper_action_min = self.action_min[:, self.upper_dof_indices]
-            upper_action_max = self.action_max[:, self.upper_dof_indices]
-            self.random_upper_actions = ((upper_action_min * (rand_pos >= 0)) + (upper_action_max * (rand_pos < 0) ))* self.random_joint_ratio
-            self.delta_upper_actions = (self.random_upper_actions - self.current_upper_actions) / (self.cfg.domain_rand.upper_interval)
-        if not self.cfg.env.freeze_upper_body:
-            self.current_upper_actions += self.delta_upper_actions
+        self._update_upper_body_actions()
         self.policy_actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
         full_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device)
         full_actions[:, self.lower_dof_indices] = self.policy_actions
@@ -168,6 +152,25 @@ class LeggedRobot(BaseTask):
         if self.privileged_obs_buf is not None:
             self.privileged_obs_buf = torch.clip(self.privileged_obs_buf, -clip_obs, clip_obs)
         return self.obs_buf, self.privileged_obs_buf, self.rew_buf, self.reset_buf, self.extras, termination_ids, termination_priveleged_obs
+
+    def _update_upper_body_actions(self):
+        if self.cfg.env.freeze_upper_body:
+            self.random_upper_actions.zero_()
+            self.current_upper_actions.zero_()
+            self.delta_upper_actions.zero_()
+        elif (self.common_step_counter % self.cfg.domain_rand.upper_interval == 0):
+            # (NOTE) implementation of upper-body curriculum
+            self.random_upper_ratio = min(self.action_curriculum_ratio, 1.0)
+            uu = torch.rand(self.num_envs, self.num_upper_dof, device=self.device)
+            self.random_upper_ratio = -1.0 / (20 * (1-self.random_upper_ratio*0.99))*torch.log(1 - uu + uu * np.exp(-20 * (1-self.random_upper_ratio*0.99)))
+            self.random_joint_ratio = self.random_upper_ratio * torch.rand(self.num_envs, self.num_upper_dof).to(self.device)
+            rand_pos = torch.rand(self.num_envs, self.num_upper_dof, device=self.device) - 0.5
+            upper_action_min = self.action_min[:, self.upper_dof_indices]
+            upper_action_max = self.action_max[:, self.upper_dof_indices]
+            self.random_upper_actions = ((upper_action_min * (rand_pos >= 0)) + (upper_action_max * (rand_pos < 0) ))* self.random_joint_ratio
+            self.delta_upper_actions = (self.random_upper_actions - self.current_upper_actions) / (self.cfg.domain_rand.upper_interval)
+        if not self.cfg.env.freeze_upper_body:
+            self.current_upper_actions += self.delta_upper_actions
 
     def post_physics_step(self):
         """ check terminations, compute observations and rewards
@@ -619,7 +622,7 @@ class LeggedRobot(BaseTask):
     def _reset_root_states(self, env_ids):
         """ Resets ROOT states position and velocities of selected environmments
             Sets base position based on the curriculum
-            Selects randomized base velocities within -0.5:0.5 [m/s, rad/s]
+            Optionally selects randomized base velocities within -0.5:0.5 [m/s, rad/s]
         Args:
             env_ids (List[int]): Environemnt ids
         """
@@ -633,7 +636,10 @@ class LeggedRobot(BaseTask):
             self.root_states[env_ids] = self.base_init_state
             self.root_states[env_ids, :3] += self.env_origins[env_ids]
         # base velocities
-        self.root_states[env_ids, 7:13] = torch_rand_float(-0.5, 0.5, (len(env_ids), 6), device=self.device) # [7:10]: lin vel, [10:13]: ang vel
+        if self.cfg.domain_rand.randomize_initial_root_velocity:
+            self.root_states[env_ids, 7:13] = torch_rand_float(-0.5, 0.5, (len(env_ids), 6), device=self.device) # [7:10]: lin vel, [10:13]: ang vel
+        else:
+            self.root_states[env_ids, 7:13] = 0.0
         env_ids_int32 = env_ids.to(dtype=torch.int32)
         self.gym.set_actor_root_state_tensor_indexed(self.sim,
                                                      gymtorch.unwrap_tensor(self.root_states),

@@ -129,6 +129,7 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
     env_cfg.domain_rand.randomize_kp = False
     env_cfg.domain_rand.randomize_kd = False
     env_cfg.domain_rand.randomize_initial_joint_pos = False
+    env_cfg.domain_rand.randomize_initial_root_velocity = False
     env_cfg.domain_rand.randomize_joint_injection = False
     env_cfg.domain_rand.randomize_actuation_offset = False
     env_cfg.domain_rand.delay = False

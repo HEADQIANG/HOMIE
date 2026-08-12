@@ -181,6 +181,7 @@ class LeggedRobotCfg(BaseConfig):
         randomize_initial_joint_pos = False
         initial_joint_pos_scale = [0.5, 1.5]
         initial_joint_pos_offset = [-0.1, 0.1]
+        randomize_initial_root_velocity = True
         
         push_robots = False
         push_interval_s = 5

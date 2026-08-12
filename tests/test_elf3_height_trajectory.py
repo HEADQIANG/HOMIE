@@ -107,3 +107,32 @@ def test_training_height_bounds_are_derived_from_base_target_and_offsets():
 
     assert math.isclose(actual_min, 0.24, abs_tol=1e-9)
     assert math.isclose(actual_max, 0.74, abs_tol=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"height_start": math.nan}, "height_start must be finite"),
+        ({"height_min": math.inf}, "height_min must be finite"),
+        ({"initial_hold_s": math.nan}, "initial_hold_s must be finite"),
+        ({"down_s": math.inf}, "down_s must be finite"),
+        ({"low_hold_s": math.nan}, "low_hold_s must be finite"),
+        ({"up_s": math.inf}, "up_s must be finite"),
+    ],
+)
+def test_validate_height_trajectory_rejects_non_finite_parameters(overrides, message):
+    trajectory = _load_trajectory_module()
+    params = {
+        "height_start": 0.74,
+        "height_min": 0.24,
+        "initial_hold_s": 1.0,
+        "down_s": 3.0,
+        "low_hold_s": 1.0,
+        "up_s": 3.0,
+        "training_height_min": 0.24,
+        "training_height_max": 0.74,
+    }
+    params.update(overrides)
+
+    with pytest.raises(ValueError, match=message):
+        trajectory.validate_height_trajectory(**params)

@@ -1,4 +1,6 @@
 import ast
+import os
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -14,6 +16,8 @@ ELF3_CFG = LEGGED_GYM / "legged_gym" / "envs" / "elf3" / "elf3_29dof_config.py"
 BASE_CFG = LEGGED_GYM / "legged_gym" / "envs" / "base" / "legged_robot_config.py"
 LEGGED_ROBOT = LEGGED_GYM / "legged_gym" / "envs" / "base" / "legged_robot.py"
 PLAY_SCRIPT = LEGGED_GYM / "legged_gym" / "scripts" / "play.py"
+if str(LEGGED_GYM) not in sys.path:
+    sys.path.insert(0, str(LEGGED_GYM))
 if str(RSL_RL) not in sys.path:
     sys.path.insert(0, str(RSL_RL))
 
@@ -169,6 +173,16 @@ def _find_class_source(path, class_name):
     raise AssertionError(f"{class_name} not found in {path}")
 
 
+def _run_legged_robot_behavior_script(script):
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), env["PATH"]))
+    python_path = os.pathsep.join((str(LEGGED_GYM), str(RSL_RL)))
+    if env.get("PYTHONPATH"):
+        python_path = os.pathsep.join((python_path, env["PYTHONPATH"]))
+    env["PYTHONPATH"] = python_path
+    subprocess.run([sys.executable, "-c", script], check=True, env=env)
+
+
 def test_elf3_asset_is_copied_with_expected_urdf_invariants():
     assert ELF3_URDF.exists()
 
@@ -278,6 +292,7 @@ def test_training_defaults_keep_command_sampling_and_upper_curriculum_enabled():
 
     assert "use_random = True" in config_source
     assert "freeze_upper_body = False" in config_source
+    assert "randomize_initial_root_velocity = True" in config_source
 
 
 def test_legged_robot_can_disable_command_sampling_and_freeze_upper_body():
@@ -288,6 +303,60 @@ def test_legged_robot_can_disable_command_sampling_and_freeze_upper_body():
     assert "self.random_upper_actions.zero_()" in source
     assert "self.current_upper_actions.zero_()" in source
     assert "self.delta_upper_actions.zero_()" in source
+
+
+def test_frozen_upper_body_actions_are_cleared_each_control_step():
+    _run_legged_robot_behavior_script(
+        """
+from isaacgym import gymapi
+import torch
+from types import SimpleNamespace
+from legged_gym.envs.base.legged_robot import LeggedRobot
+
+robot = LeggedRobot.__new__(LeggedRobot)
+robot.cfg = SimpleNamespace(
+    env=SimpleNamespace(freeze_upper_body=True),
+    domain_rand=SimpleNamespace(upper_interval=1),
+)
+robot.random_upper_actions = torch.ones(2, 3)
+robot.current_upper_actions = torch.full((2, 3), 2.0)
+robot.delta_upper_actions = torch.full((2, 3), 3.0)
+robot._update_upper_body_actions()
+assert torch.count_nonzero(robot.random_upper_actions) == 0
+assert torch.count_nonzero(robot.current_upper_actions) == 0
+assert torch.count_nonzero(robot.delta_upper_actions) == 0
+"""
+    )
+
+
+def test_root_state_reset_can_disable_initial_velocity_randomization():
+    _run_legged_robot_behavior_script(
+        """
+from isaacgym import gymapi
+import torch
+from types import SimpleNamespace
+from legged_gym.envs.base import legged_robot as legged_robot_module
+
+class GymRecorder:
+    def set_actor_root_state_tensor_indexed(self, *args):
+        self.args = args
+
+robot = legged_robot_module.LeggedRobot.__new__(legged_robot_module.LeggedRobot)
+robot.cfg = SimpleNamespace(
+    domain_rand=SimpleNamespace(randomize_initial_root_velocity=False)
+)
+robot.custom_origins = False
+robot.root_states = torch.full((2, 13), 7.0)
+robot.base_init_state = torch.zeros(13)
+robot.env_origins = torch.zeros(2, 3)
+robot.device = "cpu"
+robot.gym = GymRecorder()
+robot.sim = object()
+legged_robot_module.gymtorch.unwrap_tensor = lambda tensor: tensor
+robot._reset_root_states(torch.tensor([0, 1], dtype=torch.long))
+assert torch.count_nonzero(robot.root_states[:, 7:13]) == 0
+"""
+    )
 
 
 def test_elf3_play_exposes_one_shot_height_trajectory_cli():
@@ -329,6 +398,7 @@ def test_elf3_play_uses_deterministic_inference_configuration():
         "randomize_kp",
         "randomize_kd",
         "randomize_initial_joint_pos",
+        "randomize_initial_root_velocity",
         "push_robots",
         "delay",
     ]:
