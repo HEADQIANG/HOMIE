@@ -157,3 +157,58 @@ python legged_gym/legged_gym/scripts/play.py \
 该命令让 ELF3 在 `1.0 m` 站稳 `1 s`，用 `3 s` 下蹲到 `0.25 m`，保持
 `1 s` 后再用 `3 s` 站回 `1.0 m`，随后保持站立。`--freeze_upper_body`
 会让腰部和双臂保持配置中的默认关节位置。
+
+## ELF3 高位行走与原地下蹲课程
+
+课程顺序固定为：
+
+```text
+H0 -> H1 -> H2 -> H3 -> H4 -> V1 -> V2 -> V3
+```
+
+`H0` 到 `H4` 使用小速度逐步把行走高度从 `0.74 m` 提高到 `1.0 m`；
+`V1` 到 `V3` 固定 `1.0 m` 行走高度并逐步放宽速度。所有阶段都保留
+`0.30～1.0 m` 的原地高度控制样本，第一版不要求低位行走。
+
+首次 `H0` 从旧策略只加载模型权重，命令如下：
+
+```bash
+cd /home/hpf/yuelk/HOMIE_ELF3/HomieRL
+python legged_gym/legged_gym/scripts/train.py \
+  --task elf3 \
+  --num_envs 4096 \
+  --headless \
+  --command_stage H0 \
+  --warm_start \
+  --load_run Aug11_21-10-09_elf3_homie \
+  --checkpoint 15800 \
+  --run_name elf3_crouch_walk_H0 \
+  --max_iterations 4000 \
+  --rl_device cuda:0
+```
+
+跨阶段必须换用新的 `run_name`，并使用 `--warm_start` 从上一阶段选出的
+checkpoint 开始；这种方式不继承 optimizer，iteration 从零重新计数。同一阶段进程
+中断后才使用 `--resume`，它会完整恢复模型、两个 optimizer 和 iteration。两种加载方式
+都必须显式提供 `--load_run` 和 `--checkpoint`。
+
+每个阶段每 `200` iterations 保存并进行一次独立评估：
+
+```bash
+cd /home/hpf/yuelk/HOMIE_ELF3/HomieRL
+python legged_gym/legged_gym/scripts/evaluate_elf3_curriculum.py \
+  --task elf3 \
+  --num_envs 256 \
+  --headless \
+  --command_stage H0 \
+  --load_run '<H0 run 目录名>' \
+  --checkpoint 200 \
+  --output '/绝对路径/elf3_H0_model_200_eval.json' \
+  --rl_device cuda:0
+```
+
+评估分别检查高位行走、静态高度和完整下蹲恢复轨迹，并输出稳定 JSON 与
+`PASS/FAIL`。同一阶段最近连续三个 checkpoint 全部 `PASS` 后才允许进入下一阶段。
+从满足门槛的 checkpoint 中优先选择高位速度误差最低者；若相同，再选择下蹲高度误差
+最低者。每个训练目录还会保存 `training_manifest.json`，同阶段 `--resume` 时配置必须与
+源 manifest 一致。
