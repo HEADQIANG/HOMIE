@@ -158,7 +158,7 @@ python legged_gym/legged_gym/scripts/play.py \
 `1 s` 后再用 `3 s` 站回 `1.0 m`，随后保持站立。`--freeze_upper_body`
 会让腰部和双臂保持配置中的默认关节位置。
 
-## ELF3 高位行走与原地下蹲课程
+## ELF3 下蹲与高位行走双能力课程
 
 课程顺序固定为：
 
@@ -168,7 +168,12 @@ H0 -> H1 -> H2 -> H3 -> H4 -> V1 -> V2 -> V3
 
 `H0` 到 `H4` 使用小速度逐步把行走高度从 `0.74 m` 提高到 `1.0 m`；
 `V1` 到 `V3` 固定 `1.0 m` 行走高度并逐步放宽速度。所有阶段都保留
-`0.30～1.0 m` 的原地高度控制样本，第一版不要求低位行走。
+`0.30～1.0 m` 的原地高度控制样本，目标是同时保留下蹲恢复和高位行走能力，
+不要求机器人在低位跟踪非零速度。
+
+四种命令模式 `WALK/HIGH_STAND/CROUCH_LOW/CROUCH_FULL` 的训练比例为
+`60/15/15/10`。ELF3 PPO 使用固定 `learning_rate=1e-4`、`schedule=fixed`
+和 `entropy_coef=0.001`，防止从旧策略热启动后探索噪声快速增大。
 
 首次 `H0` 从旧策略只加载模型权重，命令如下：
 
@@ -182,10 +187,13 @@ python legged_gym/legged_gym/scripts/train.py \
   --warm_start \
   --load_run Aug11_21-10-09_elf3_homie \
   --checkpoint 15800 \
-  --run_name elf3_crouch_walk_H0 \
-  --max_iterations 4000 \
+  --run_name elf3_dual_capability_H0 \
+  --max_iterations 800 \
   --rl_device cuda:0
 ```
+
+`Aug13_16-20-26_elf3_crouch_walk_H0` 已发生训练退化，只保留用于日志诊断，
+不得作为新阶段的源 run。每阶段最多训练 `800 iterations`，达到晋级条件后可提前结束。
 
 跨阶段必须换用新的 `run_name`，并使用 `--warm_start` 从上一阶段选出的
 checkpoint 开始；这种方式不继承 optimizer，iteration 从零重新计数。同一阶段进程
@@ -208,7 +216,18 @@ python legged_gym/legged_gym/scripts/evaluate_elf3_curriculum.py \
 ```
 
 评估分别检查高位行走、静态高度和完整下蹲恢复轨迹，并输出稳定 JSON 与
-`PASS/FAIL`。同一阶段最近连续三个 checkpoint 全部 `PASS` 后才允许进入下一阶段。
+`PASS/FAIL`。同一阶段最近连续三个 checkpoint 必须全部通过 walk、static 和 recovery
+三套测试，且训练日志同时满足 `mean_episode_length >= 900`、
+`Policy/mean_noise_std <= 0.55`，才允许进入下一阶段。下蹲失败不得由行走得分抵消，
+行走失败也不得由下蹲得分抵消。
+
+出现以下任一情况时停止当前 run，不等待训练自动恢复：
+
+- iteration 200 时 `mean_episode_length` 持续低于 `800`；
+- `Policy/mean_noise_std` 超过 `0.60`；
+- 任一下蹲模式的 rollout 驻留比例显著低于配置，且由提前终止导致；
+- 连续两个 checkpoint 的行走或下蹲恢复评估都比来源 checkpoint 更差。
+
 从满足门槛的 checkpoint 中优先选择高位速度误差最低者；若相同，再选择下蹲高度误差
 最低者。每个训练目录还会保存 `training_manifest.json`，同阶段 `--resume` 时配置必须与
-源 manifest 一致。
+源 manifest 的阶段、采样比例、下蹲范围和 PPO 参数一致。
