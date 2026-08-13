@@ -49,6 +49,7 @@ from legged_gym.utils.helpers import class_to_dict
 from legged_gym.utils.command_curriculum import (
     WALK,
     build_commands,
+    compute_command_metrics,
     high_mask,
     resolve_stage,
     sample_modes,
@@ -225,6 +226,23 @@ class LeggedRobot(BaseTask):
         self.compute_reward()
         env_ids = self.reset_buf.nonzero(as_tuple=False).flatten()
         termination_privileged_obs = self.compute_termination_observations(env_ids)
+        if self.command_curriculum_enabled:
+            relative_height = torch.max(
+                self.root_states[:, 2] - self.feet_pos[:, 0, 2],
+                self.root_states[:, 2] - self.feet_pos[:, 1, 2],
+            ) + self.cfg.asset.ankle_sole_distance
+            metric_commands = torch.cat(
+                (self.commands[:, 0:3], self.commands[:, 4:5]), dim=1
+            )
+            self.extras["metrics"] = compute_command_metrics(
+                self.command_modes,
+                metric_commands,
+                relative_height,
+                self.base_lin_vel,
+                self.base_ang_vel[:, 2],
+            )
+        else:
+            self.extras.pop("metrics", None)
         self.reset_idx(env_ids)
         self.compute_observations() # in some cases a simulation step might be required to refresh some obs (for example body positions)
 

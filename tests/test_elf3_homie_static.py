@@ -358,6 +358,20 @@ def test_curriculum_rewards_use_mode_masks_without_height_gates():
     )
 
 
+def test_curriculum_metrics_are_exposed_and_logged_per_iteration():
+    post_step = _method_source(LEGGED_ROBOT, "post_physics_step")
+    runner = (RSL_RL / "rsl_rl" / "runners" / "him_on_policy_runner.py").read_text()
+
+    assert "compute_command_metrics" in post_step
+    assert 'self.extras["metrics"]' in post_step
+    assert post_step.index("compute_command_metrics") < post_step.index(
+        "self.reset_idx(env_ids)"
+    )
+    assert "metric_values = {}" in runner
+    assert 'infos.get("metrics", {})' in runner
+    assert "Metric/" in runner
+
+
 def test_elf3_task_is_registered_without_replacing_g1():
     envs_init = (LEGGED_GYM / "legged_gym" / "envs" / "__init__.py").read_text()
     assert "G1RoughCfg" in envs_init

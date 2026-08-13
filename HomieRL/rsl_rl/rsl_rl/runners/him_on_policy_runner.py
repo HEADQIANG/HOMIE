@@ -129,6 +129,7 @@ class HIMOnPolicyRunner:
         tot_iter = start_iter + num_learning_iterations
         for it in range(start_iter, tot_iter):
             start = time.time()
+            metric_values = {}
             # Rollout
             with torch.inference_mode():
                 for i in range(self.num_steps_per_env):
@@ -149,6 +150,10 @@ class HIMOnPolicyRunner:
                         # Book keeping
                         if 'episode' in infos:
                             ep_infos.append(infos['episode'])
+                        for key, value in infos.get("metrics", {}).items():
+                            if isinstance(value, torch.Tensor):
+                                value = value.item()
+                            metric_values.setdefault(key, []).append(float(value))
                         cur_reward_sum += rewards
                         cur_episode_length += 1
                         new_ids = (dones > 0).nonzero(as_tuple=False)
@@ -195,6 +200,11 @@ class HIMOnPolicyRunner:
                 value = torch.mean(infotensor)
                 self.writer.add_scalar('Episode/' + key, value, locs['it'])
                 ep_string += f"""{f'Mean episode {key}:':>{pad}} {value:.4f}\n"""
+        for key, values in locs["metric_values"].items():
+            if values:
+                self.writer.add_scalar(
+                    "Metric/" + key, statistics.mean(values), locs["it"]
+                )
         mean_std = self.alg.actor_critic.std[0:10].mean()
         fps = int(self.num_steps_per_env * self.env.num_envs / (locs['collection_time'] + locs['learn_time']))
 

@@ -237,3 +237,61 @@ def test_command_mode_masks_select_expected_modes():
     assert curriculum.walk_mask(modes).tolist() == [True, False, False, False]
     assert curriculum.high_mask(modes).tolist() == [True, True, False, False]
     assert curriculum.stand_mask(modes).tolist() == [False, True, False, False]
+
+
+def test_compute_command_metrics_reports_per_mode_errors_and_fractions():
+    curriculum = load_module()
+    modes = torch.tensor([0, 0, 1, 2, 3])
+    commands = torch.tensor(
+        [
+            [0.2, -0.1, 0.3, 1.0],
+            [-0.2, 0.1, -0.1, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 0.4],
+            [0.0, 0.0, 0.0, 0.6],
+        ]
+    )
+    actual_height = torch.tensor([0.9, 1.1, 0.95, 0.3, 0.8])
+    linear_velocity = torch.tensor(
+        [[0.1, -0.3], [0.0, 0.2], [9.0, 9.0], [9.0, 9.0], [9.0, 9.0]]
+    )
+    yaw_velocity = torch.tensor([0.1, -0.2, 9.0, 9.0, 9.0])
+
+    metrics = curriculum.compute_command_metrics(
+        modes, commands, actual_height, linear_velocity, yaw_velocity
+    )
+
+    expected = {
+        "walk_fraction": 0.4,
+        "high_stand_fraction": 0.2,
+        "crouch_low_fraction": 0.2,
+        "crouch_full_fraction": 0.2,
+        "walk_height_mae": 0.1,
+        "high_stand_height_mae": 0.05,
+        "crouch_low_height_mae": 0.1,
+        "crouch_full_height_mae": 0.2,
+        "walk_x_velocity_mae": 0.15,
+        "walk_y_velocity_mae": 0.15,
+        "walk_yaw_velocity_mae": 0.15,
+    }
+    assert set(metrics) == set(expected)
+    for key, value in expected.items():
+        torch.testing.assert_close(metrics[key], torch.tensor(value))
+        assert metrics[key].ndim == 0
+
+
+def test_compute_command_metrics_omits_empty_mode_mae_without_nan():
+    curriculum = load_module()
+
+    metrics = curriculum.compute_command_metrics(
+        torch.zeros(2, dtype=torch.long),
+        torch.zeros(2, 4),
+        torch.zeros(2),
+        torch.zeros(2, 2),
+        torch.zeros(2),
+    )
+
+    assert "high_stand_height_mae" not in metrics
+    assert "crouch_low_height_mae" not in metrics
+    assert "crouch_full_height_mae" not in metrics
+    assert all(torch.isfinite(value) for value in metrics.values())

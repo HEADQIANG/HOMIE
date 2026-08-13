@@ -149,3 +149,33 @@ def shape_tracking_reward(raw, modes):
 
 def weight_height_reward(raw, modes):
     return raw * (1.0 + (modes >= CROUCH_LOW).to(raw.dtype))
+
+
+def compute_command_metrics(
+    modes, commands, actual_height, linear_velocity, yaw_velocity
+):
+    result = {}
+    masks = {
+        "walk": modes == WALK,
+        "high_stand": modes == HIGH_STAND,
+        "crouch_low": modes == CROUCH_LOW,
+        "crouch_full": modes == CROUCH_FULL,
+    }
+    height_error = torch.abs(actual_height - commands[:, 3])
+    for name, mask in masks.items():
+        result[f"{name}_fraction"] = mask.float().mean()
+        if torch.any(mask):
+            result[f"{name}_height_mae"] = height_error[mask].mean()
+
+    walk = masks["walk"]
+    if torch.any(walk):
+        result["walk_x_velocity_mae"] = torch.abs(
+            linear_velocity[walk, 0] - commands[walk, 0]
+        ).mean()
+        result["walk_y_velocity_mae"] = torch.abs(
+            linear_velocity[walk, 1] - commands[walk, 1]
+        ).mean()
+        result["walk_yaw_velocity_mae"] = torch.abs(
+            yaw_velocity[walk] - commands[walk, 2]
+        ).mean()
+    return result
