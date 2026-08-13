@@ -32,7 +32,7 @@ def make_curriculum():
         command_stage="H0",
         crouch_min_height=0.30,
         crouch_focus_max_height=0.45,
-        mode_probabilities=[0.50, 0.10, 0.25, 0.15],
+        mode_probabilities=[0.60, 0.15, 0.15, 0.10],
         stage_presets={
             "H0": {
                 "walk_height": 0.74,
@@ -41,6 +41,14 @@ def make_curriculum():
                 "ang_vel_yaw": [-0.20, 0.20],
             }
         },
+    )
+
+
+def make_algorithm():
+    return SimpleNamespace(
+        learning_rate=1e-4,
+        schedule="fixed",
+        entropy_coef=0.001,
     )
 
 
@@ -81,6 +89,7 @@ def test_build_manifest_records_expanded_training_contract(tmp_path):
         command_resampling_time=4.0,
         seed=7,
         rewards_cfg=rewards,
+        algorithm_cfg=make_algorithm(),
         source_checkpoint="/logs/source/model_15800.pt",
         load_mode="warm_start",
         repo_root=tmp_path,
@@ -94,7 +103,7 @@ def test_build_manifest_records_expanded_training_contract(tmp_path):
         "lin_vel_y": [-0.10, 0.10],
         "ang_vel_yaw": [-0.20, 0.20],
     }
-    assert manifest["mode_probabilities"] == [0.50, 0.10, 0.25, 0.15]
+    assert manifest["mode_probabilities"] == [0.60, 0.15, 0.15, 0.10]
     assert manifest["crouch"] == {
         "min_height": 0.30,
         "focus_max_height": 0.45,
@@ -106,6 +115,11 @@ def test_build_manifest_records_expanded_training_contract(tmp_path):
     assert manifest["reward"]["scales"]["tracking_base_height"] == 2.0
     assert manifest["reward"]["crouch_height_mode_weight"] == 2.0
     assert manifest["reward"]["crouch_velocity_baseline"] == -1.0
+    assert manifest["ppo"] == {
+        "learning_rate": 1e-4,
+        "schedule": "fixed",
+        "entropy_coef": 0.001,
+    }
     assert manifest["evaluation_thresholds"]["walk_survival_min"] == 0.95
     assert set(manifest["git"]) == {"commit", "dirty"}
 
@@ -114,15 +128,28 @@ def test_resume_contract_rejects_stage_probability_or_crouch_changes():
     manifest_module = load_module()
     base = {
         "stage": {"name": "H0", "walk_height": 0.74},
-        "mode_probabilities": [0.50, 0.10, 0.25, 0.15],
+        "mode_probabilities": [0.60, 0.15, 0.15, 0.10],
         "crouch": {"min_height": 0.30, "focus_max_height": 0.45},
+        "ppo": {
+            "learning_rate": 1e-4,
+            "schedule": "fixed",
+            "entropy_coef": 0.001,
+        },
     }
 
     manifest_module.validate_resume_contract(base, dict(base))
     for key, changed in [
         ("stage", {"name": "H1", "walk_height": 0.82}),
-        ("mode_probabilities", [0.40, 0.20, 0.25, 0.15]),
+        ("mode_probabilities", [0.50, 0.20, 0.20, 0.10]),
         ("crouch", {"min_height": 0.25, "focus_max_height": 0.45}),
+        (
+            "ppo",
+            {
+                "learning_rate": 2e-4,
+                "schedule": "fixed",
+                "entropy_coef": 0.001,
+            },
+        ),
     ]:
         current = dict(base)
         current[key] = changed
@@ -151,6 +178,7 @@ def test_task_registry_writes_and_validates_manifest_before_loading():
         "runner.load("
     )
     assert "if log_dir is not None and curriculum_cfg is not None" in source
+    assert "algorithm_cfg=train_cfg.algorithm" in source
 
 
 def test_evaluation_manifest_requires_matching_stage_or_explicit_legacy_opt_out(

@@ -70,6 +70,7 @@ def build_manifest(
     command_resampling_time,
     seed,
     rewards_cfg,
+    algorithm_cfg,
     source_checkpoint,
     load_mode,
     repo_root,
@@ -96,6 +97,11 @@ def build_manifest(
             "base_height_target": float(rewards_cfg.base_height_target),
             "crouch_height_mode_weight": 2.0,
             "crouch_velocity_baseline": -1.0,
+        },
+        "ppo": {
+            "learning_rate": float(algorithm_cfg.learning_rate),
+            "schedule": str(algorithm_cfg.schedule),
+            "entropy_coef": float(algorithm_cfg.entropy_coef),
         },
         "evaluation_thresholds": dict(EVALUATION_THRESHOLDS),
         "git": _git_state(repo_root),
@@ -138,7 +144,7 @@ def read_manifest(path):
 
 
 def validate_resume_contract(source, current):
-    for key in ("stage", "mode_probabilities", "crouch"):
+    for key in ("stage", "mode_probabilities", "crouch", "ppo"):
         if source.get(key) != current.get(key):
             raise ValueError(f"Resume manifest {key} does not match")
 

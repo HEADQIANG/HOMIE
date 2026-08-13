@@ -196,6 +196,7 @@ class TaskRegistry():
                 command_resampling_time=env.cfg.commands.resampling_time,
                 seed=env.cfg.seed,
                 rewards_cfg=env.cfg.rewards,
+                algorithm_cfg=train_cfg.algorithm,
                 source_checkpoint=source_checkpoint,
                 load_mode=load_mode,
                 repo_root=LEGGED_GYM_ROOT_DIR,
