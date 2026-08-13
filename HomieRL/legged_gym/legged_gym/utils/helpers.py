@@ -152,10 +152,25 @@ def update_cfg_from_args(env_cfg, cfg_train, args):
 
     return env_cfg, cfg_train
 
+
+def validate_checkpoint_args(args):
+    resume = bool(getattr(args, "resume", False))
+    warm_start = bool(getattr(args, "warm_start", False))
+    if resume and warm_start:
+        raise ValueError("--resume and --warm_start are mutually exclusive")
+    if resume or warm_start:
+        if getattr(args, "load_run", None) is None:
+            raise ValueError("--load_run is required when loading a checkpoint")
+        if getattr(args, "checkpoint", None) is None:
+            raise ValueError("--checkpoint is required when loading a checkpoint")
+    return args
+
 def get_args(custom_parameters=None):
     common_parameters = [
         {"name": "--task", "type": str, "default": "aliengo", "help": "Resume training or start testing from a checkpoint. Overrides config file if provided."},
         {"name": "--resume", "action": "store_true", "default": False,  "help": "Resume training from a checkpoint"},
+        {"name": "--warm_start", "action": "store_true", "default": False, "help": "Load model weights without optimizer state or iteration"},
+        {"name": "--command_stage", "type": str, "help": "ELF3 crouch/walk curriculum stage"},
         {"name": "--experiment_name", "type": str,  "help": "Name of the experiment to run or load. Overrides config file if provided."},
         {"name": "--run_name", "type": str,  "help": "Name of the run. Overrides config file if provided."},
         {"name": "--load_run", "type": str,  "help": "Name of the run to load when resume=True. If -1: will load the last run. Overrides config file if provided."},
@@ -179,7 +194,7 @@ def get_args(custom_parameters=None):
     args.sim_device = args.rl_device
     # if args.sim_device=='cuda':
     #     args.sim_device += f":{args.sim_device_id}"
-    return args
+    return validate_checkpoint_args(args)
 
 def export_policy_as_jit(actor_critic, path, env_cfg=None):
     if hasattr(actor_critic, 'estimator'):

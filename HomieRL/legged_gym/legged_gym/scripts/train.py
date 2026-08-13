@@ -35,13 +35,28 @@ from datetime import datetime
 import isaacgym
 from legged_gym.envs import *
 from legged_gym.utils import get_args, task_registry
+from legged_gym.utils.command_curriculum import apply_stage
 import torch
 
 def train(args, headless=False):
     args.headless = headless
     # args.resume = True
-    env, env_cfg = task_registry.make_env(name=args.task, args=args)
-    ppo_runner, train_cfg = task_registry.make_alg_runner(env=env, name=args.task, args=args)
+    env_cfg, train_cfg = task_registry.get_cfgs(name=args.task)
+    if args.command_stage is not None:
+        curriculum_cfg = getattr(
+            env_cfg.commands, "crouch_walk_curriculum", None
+        )
+        if curriculum_cfg is None or not curriculum_cfg.enabled:
+            raise ValueError(
+                f"Task {args.task} does not enable the crouch/walk curriculum"
+            )
+        apply_stage(curriculum_cfg, args.command_stage)
+    env, env_cfg = task_registry.make_env(
+        name=args.task, args=args, env_cfg=env_cfg
+    )
+    ppo_runner, train_cfg = task_registry.make_alg_runner(
+        env=env, name=args.task, args=args, train_cfg=train_cfg
+    )
     ppo_runner.learn(num_learning_iterations=train_cfg.runner.max_iterations, init_at_random_ep_len=True)
 
 if __name__ == '__main__':

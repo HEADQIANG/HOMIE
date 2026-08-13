@@ -63,9 +63,61 @@ class ExportDimensionTest(unittest.TestCase):
 
         parameter_names = [parameter["name"] for parameter in captured["custom_parameters"]]
         self.assertIn("--task", parameter_names)
+        self.assertIn("--command_stage", parameter_names)
+        self.assertIn("--warm_start", parameter_names)
         self.assertEqual(parameter_names[-1], "--height_trajectory")
         self.assertEqual(script_parameters, [{"name": "--height_trajectory", "action": "store_true"}])
         self.assertEqual(args.sim_device, "cuda:0")
+
+    def test_checkpoint_loading_arguments_are_explicit_and_mutually_exclusive(self):
+        helpers = _load_module("helpers_validation_under_test", "legged_gym/utils/helpers.py")
+
+        valid = types.SimpleNamespace(
+            resume=False, warm_start=True, load_run="run", checkpoint=15800
+        )
+        self.assertIs(helpers.validate_checkpoint_args(valid), valid)
+
+        cases = [
+            (
+                types.SimpleNamespace(
+                    resume=True,
+                    warm_start=True,
+                    load_run="run",
+                    checkpoint=15800,
+                ),
+                "mutually exclusive",
+            ),
+            (
+                types.SimpleNamespace(
+                    resume=False, warm_start=True, load_run=None, checkpoint=15800
+                ),
+                "load_run",
+            ),
+            (
+                types.SimpleNamespace(
+                    resume=True, warm_start=False, load_run="run", checkpoint=None
+                ),
+                "checkpoint",
+            ),
+        ]
+        for args, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    helpers.validate_checkpoint_args(args)
+
+    def test_train_applies_command_stage_before_environment_creation(self):
+        train_source = (
+            PROJECT_ROOT / "legged_gym" / "scripts" / "train.py"
+        ).read_text()
+
+        self.assertIn("task_registry.get_cfgs", train_source)
+        self.assertIn("apply_stage", train_source)
+        self.assertIn("env_cfg=env_cfg", train_source)
+        self.assertIn("train_cfg=train_cfg", train_source)
+        self.assertLess(
+            train_source.index("apply_stage"),
+            train_source.index("task_registry.make_env"),
+        )
 
     def test_him_exporter_uses_configured_one_step_observation_width(self):
         helpers = _load_module("helpers_under_test", "legged_gym/utils/helpers.py")
