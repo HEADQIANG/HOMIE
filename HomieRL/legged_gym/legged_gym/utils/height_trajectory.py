@@ -64,7 +64,11 @@ def set_policy_commands(
     y_vel,
     yaw_vel,
     height,
+    command_modes=None,
+    mode=None,
 ):
+    if (command_modes is None) != (mode is None):
+        raise ValueError("command_modes and mode must be provided together")
     commands[:, 0] = x_vel
     commands[:, 1] = y_vel
     commands[:, 2] = yaw_vel
@@ -73,6 +77,8 @@ def set_policy_commands(
     latest_obs_start = actor_proprioceptive_obs_length - one_step_obs
     actor_obs[:, latest_obs_start:latest_obs_start + 3] = commands[:, :3] * command_scale
     actor_obs[:, latest_obs_start + 3] = commands[:, 4]
+    if command_modes is not None:
+        command_modes.fill_(mode)
 
 
 def height_at_time(

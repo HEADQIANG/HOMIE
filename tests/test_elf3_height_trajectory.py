@@ -166,3 +166,49 @@ def test_set_policy_commands_updates_environment_and_latest_observation_only():
         torch.tensor([[0.2, -0.6, 1.2, 0.49]]).repeat(2, 1),
     )
     torch.testing.assert_close(actor_obs[:, 10:], original_obs[:, 10:])
+
+
+def test_set_policy_commands_synchronizes_curriculum_mode():
+    trajectory = _load_trajectory_module()
+    commands = torch.zeros(2, 5)
+    actor_obs = torch.zeros(2, 14)
+    command_modes = torch.full((2,), -1, dtype=torch.long)
+
+    trajectory.set_policy_commands(
+        commands=commands,
+        actor_obs=actor_obs,
+        actor_proprioceptive_obs_length=12,
+        one_step_obs=6,
+        command_scale=torch.ones(3),
+        x_vel=0.0,
+        y_vel=0.0,
+        yaw_vel=0.0,
+        height=0.4,
+        command_modes=command_modes,
+        mode=2,
+    )
+
+    assert command_modes.tolist() == [2, 2]
+
+
+@pytest.mark.parametrize(
+    ("command_modes", "mode"),
+    [(torch.zeros(2, dtype=torch.long), None), (None, 2)],
+)
+def test_set_policy_commands_requires_both_mode_arguments(command_modes, mode):
+    trajectory = _load_trajectory_module()
+
+    with pytest.raises(ValueError, match="command_modes and mode"):
+        trajectory.set_policy_commands(
+            commands=torch.zeros(2, 5),
+            actor_obs=torch.zeros(2, 14),
+            actor_proprioceptive_obs_length=12,
+            one_step_obs=6,
+            command_scale=torch.ones(3),
+            x_vel=0.0,
+            y_vel=0.0,
+            yaw_vel=0.0,
+            height=0.4,
+            command_modes=command_modes,
+            mode=mode,
+        )

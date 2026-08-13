@@ -16,6 +16,9 @@ ELF3_CFG = LEGGED_GYM / "legged_gym" / "envs" / "elf3" / "elf3_29dof_config.py"
 BASE_CFG = LEGGED_GYM / "legged_gym" / "envs" / "base" / "legged_robot_config.py"
 LEGGED_ROBOT = LEGGED_GYM / "legged_gym" / "envs" / "base" / "legged_robot.py"
 PLAY_SCRIPT = LEGGED_GYM / "legged_gym" / "scripts" / "play.py"
+EVALUATE_SCRIPT = (
+    LEGGED_GYM / "legged_gym" / "scripts" / "evaluate_elf3_curriculum.py"
+)
 if str(LEGGED_GYM) not in sys.path:
     sys.path.insert(0, str(LEGGED_GYM))
 if str(RSL_RL) not in sys.path:
@@ -370,6 +373,29 @@ def test_curriculum_metrics_are_exposed_and_logged_per_iteration():
     assert "metric_values = {}" in runner
     assert 'infos.get("metrics", {})' in runner
     assert "Metric/" in runner
+
+
+def test_curriculum_evaluation_script_has_three_suites_and_stable_output():
+    assert EVALUATE_SCRIPT.exists()
+    source = EVALUATE_SCRIPT.read_text()
+
+    for function_name in (
+        "evaluate_walk",
+        "evaluate_static_heights",
+        "evaluate_recovery",
+    ):
+        assert f"def {function_name}" in source
+    for argument in ("--command_stage", "--load_run", "--checkpoint", "--output"):
+        assert argument in source
+    assert "json.dump" in source
+    assert '"schema"' in source
+    assert '"thresholds"' in source
+    assert '"failures"' in source
+    assert '"PASS"' in source
+    assert '"FAIL"' in source
+    assert "env_cfg.noise.add_noise = False" in source
+    assert "env_cfg.commands.use_random = False" in source
+    assert "env_cfg.terrain.mesh_type = \"plane\"" in source
 
 
 def test_elf3_task_is_registered_without_replacing_g1():
