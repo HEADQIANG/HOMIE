@@ -88,7 +88,7 @@ class Elf3RoughCfg(LeggedRobotCfg):
             command_stage = "H0"
             crouch_min_height = 0.30
             crouch_focus_max_height = 0.45
-            mode_probabilities = [0.50, 0.10, 0.25, 0.15]
+            mode_probabilities = [0.60, 0.15, 0.15, 0.10]
             stage_presets = {
                 "H0": {
                     "walk_height": 0.74,
@@ -332,7 +332,9 @@ class Elf3RoughCfg(LeggedRobotCfg):
 class Elf3RoughCfgPPO(LeggedRobotCfgPPO):
     class algorithm(LeggedRobotCfgPPO.algorithm):
         use_flip = True
-        entropy_coef = 0.01
+        learning_rate = 1e-4
+        schedule = "fixed"
+        entropy_coef = 0.001
         symmetry_scale = 1.0
         mirror = {
             "dof_mirror_indices": [

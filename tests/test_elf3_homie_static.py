@@ -249,7 +249,7 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     assert curriculum["command_stage"] == "H0"
     assert curriculum["crouch_min_height"] == 0.30
     assert curriculum["crouch_focus_max_height"] == 0.45
-    assert curriculum["mode_probabilities"] == [0.50, 0.10, 0.25, 0.15]
+    assert curriculum["mode_probabilities"] == [0.60, 0.15, 0.15, 0.10]
     assert list(curriculum["stage_presets"]) == [
         "H0",
         "H1",
@@ -286,6 +286,9 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     assert cfg["rewards"]["scales"]["feet_parallel"] == -0.075
 
     ppo = _load_class_attrs(ELF3_CFG, "Elf3RoughCfgPPO")
+    assert ppo["algorithm"]["learning_rate"] == 1e-4
+    assert ppo["algorithm"]["schedule"] == "fixed"
+    assert ppo["algorithm"]["entropy_coef"] == 0.001
     assert ppo["algorithm"]["use_flip"] is True
     assert ppo["algorithm"]["symmetry_scale"] == 1.0
     mirror = ppo["algorithm"]["mirror"]

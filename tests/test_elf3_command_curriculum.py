@@ -33,7 +33,7 @@ def make_cfg():
         command_stage="H0",
         crouch_min_height=0.30,
         crouch_focus_max_height=0.45,
-        mode_probabilities=[0.50, 0.10, 0.25, 0.15],
+        mode_probabilities=[0.60, 0.15, 0.15, 0.10],
         stage_presets={
             "H0": {
                 "walk_height": 0.74,
@@ -130,9 +130,11 @@ def test_resolve_stage_rejects_unknown_name():
 
 def test_sample_modes_maps_probability_boundaries():
     curriculum = load_module()
-    draws = torch.tensor([0.0, 0.49, 0.50, 0.59, 0.60, 0.84, 0.85, 0.999])
+    draws = torch.tensor(
+        [0.0, 0.59, 0.60, 0.749, 0.75, 0.899, 0.901, 0.999]
+    )
 
-    modes = curriculum.sample_modes(draws, [0.50, 0.10, 0.25, 0.15])
+    modes = curriculum.sample_modes(draws, [0.60, 0.15, 0.15, 0.10])
 
     assert modes.tolist() == [0, 0, 1, 1, 2, 2, 3, 3]
 
@@ -141,13 +143,14 @@ def test_sample_modes_matches_configured_distribution():
     curriculum = load_module()
     generator = torch.Generator().manual_seed(20260813)
     draws = torch.rand(100_000, generator=generator)
+    probabilities = torch.tensor([0.60, 0.15, 0.15, 0.10])
 
-    modes = curriculum.sample_modes(draws, [0.50, 0.10, 0.25, 0.15])
+    modes = curriculum.sample_modes(draws, probabilities.tolist())
     fractions = torch.bincount(modes, minlength=4).float() / modes.numel()
 
     torch.testing.assert_close(
         fractions,
-        torch.tensor([0.50, 0.10, 0.25, 0.15]),
+        probabilities,
         atol=0.005,
         rtol=0.0,
     )
