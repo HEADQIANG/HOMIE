@@ -315,6 +315,49 @@ def test_command_curriculum_is_explicitly_gated_in_shared_environment():
     assert source.count("command_curriculum_enabled") >= 3
 
 
+def test_curriculum_rewards_use_mode_masks_without_height_gates():
+    source = LEGGED_ROBOT.read_text()
+    assert "def _walk_command_mask" in source
+    assert "def _high_command_mask" in source
+    assert "def _stand_command_mask" in source
+
+    shaped_rewards = (
+        "_reward_tracking_x_vel",
+        "_reward_tracking_y_vel",
+        "_reward_tracking_ang_vel",
+    )
+    for name in shaped_rewards:
+        method = _method_source(LEGGED_ROBOT, name)
+        assert "shape_tracking_reward" in method
+
+    assert "weight_height_reward" in _method_source(
+        LEGGED_ROBOT, "_reward_tracking_base_height"
+    )
+
+    masks = {
+        "_reward_lin_vel_z": "_high_command_mask",
+        "_reward_deviation_hip_joint": "_high_command_mask",
+        "_reward_deviation_ankle_joint": "_high_command_mask",
+        "_reward_feet_clearance": "_walk_command_mask",
+        "_reward_feet_parallel": "_high_command_mask",
+        "_reward_stand_still": "_stand_command_mask",
+    }
+    for name, mask_name in masks.items():
+        method = _method_source(LEGGED_ROBOT, name)
+        assert mask_name in method
+        assert "0.71" not in method
+        assert "0.735" not in method
+
+    for name in ("_reward_feet_distance_lateral", "_reward_knee_distance_lateral"):
+        method = _method_source(LEGGED_ROBOT, name)
+        assert "_high_command_mask" in method
+        assert "0.735" not in method
+
+    assert "_high_command_mask" not in _method_source(
+        LEGGED_ROBOT, "_reward_deviation_knee_joint"
+    )
+
+
 def test_elf3_task_is_registered_without_replacing_g1():
     envs_init = (LEGGED_GYM / "legged_gym" / "envs" / "__init__.py").read_text()
     assert "G1RoughCfg" in envs_init

@@ -207,3 +207,33 @@ def test_build_commands_rejects_invalid_draws(
             velocity_draws=velocity_draws,
             height_draws=height_draws,
         )
+
+
+def test_reward_shaping_removes_crouch_velocity_bonus():
+    curriculum = load_module()
+    modes = torch.arange(4)
+
+    shaped = curriculum.shape_tracking_reward(
+        torch.tensor([1.0, 0.8, 1.0, 0.25]), modes
+    )
+
+    torch.testing.assert_close(shaped, torch.tensor([1.0, 0.8, 0.0, -0.75]))
+
+
+def test_height_reward_is_doubled_for_crouch_modes():
+    curriculum = load_module()
+
+    weighted = curriculum.weight_height_reward(
+        torch.full((4,), 0.5), torch.arange(4)
+    )
+
+    torch.testing.assert_close(weighted, torch.tensor([0.5, 0.5, 1.0, 1.0]))
+
+
+def test_command_mode_masks_select_expected_modes():
+    curriculum = load_module()
+    modes = torch.arange(4)
+
+    assert curriculum.walk_mask(modes).tolist() == [True, False, False, False]
+    assert curriculum.high_mask(modes).tolist() == [True, True, False, False]
+    assert curriculum.stand_mask(modes).tolist() == [False, True, False, False]

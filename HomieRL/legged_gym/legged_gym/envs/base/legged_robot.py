@@ -49,8 +49,13 @@ from legged_gym.utils.helpers import class_to_dict
 from legged_gym.utils.command_curriculum import (
     WALK,
     build_commands,
+    high_mask,
     resolve_stage,
     sample_modes,
+    shape_tracking_reward,
+    stand_mask,
+    walk_mask,
+    weight_height_reward,
 )
 from legged_gym.utils.sole_geometry import make_sole_offsets, sole_points_from_link_pose
 from .legged_robot_config import LeggedRobotCfg
@@ -1212,24 +1217,48 @@ class LeggedRobot(BaseTask):
         return self._get_heights_from_foot_points(left_foot_pos, right_foot_pos, env_ids)
 
     #------------ reward functions----------------
+    def _walk_command_mask(self):
+        if self.command_curriculum_enabled:
+            return walk_mask(self.command_modes)
+        return self.commands[:, 4] >= 0.71
+
+    def _high_command_mask(self):
+        if self.command_curriculum_enabled:
+            return high_mask(self.command_modes)
+        return self.commands[:, 4] >= 0.735
+
+    def _stand_command_mask(self):
+        if self.command_curriculum_enabled:
+            return stand_mask(self.command_modes)
+        return self.commands[:, 4] >= 0.735
+
     def _reward_tracking_x_vel(self):
         # Tracking of linear velocity commands (xy axes)
         lin_vel_error = torch.sum(torch.square(self.commands[:, :1] - self.base_lin_vel[:, :1]), dim=1)
-        return torch.exp(-lin_vel_error/self.cfg.rewards.tracking_sigma)
+        reward = torch.exp(-lin_vel_error/self.cfg.rewards.tracking_sigma)
+        if self.command_curriculum_enabled:
+            reward = shape_tracking_reward(reward, self.command_modes)
+        return reward
     
     def _reward_tracking_y_vel(self):
         # Tracking of linear velocity commands (xy axes)
         lin_vel_error = torch.sum(torch.square(self.commands[:, 1:2] - self.base_lin_vel[:, 1:2]), dim=1)
-        return torch.exp(-lin_vel_error/self.cfg.rewards.tracking_sigma)
+        reward = torch.exp(-lin_vel_error/self.cfg.rewards.tracking_sigma)
+        if self.command_curriculum_enabled:
+            reward = shape_tracking_reward(reward, self.command_modes)
+        return reward
     
     def _reward_tracking_ang_vel(self):
         # Tracking of angular velocity commands (yaw) 
         ang_vel_error = torch.square(self.commands[:, 2] - self.base_ang_vel[:, 2])
-        return torch.exp(-ang_vel_error/self.cfg.rewards.tracking_sigma)
+        reward = torch.exp(-ang_vel_error/self.cfg.rewards.tracking_sigma)
+        if self.command_curriculum_enabled:
+            reward = shape_tracking_reward(reward, self.command_modes)
+        return reward
     
     def _reward_lin_vel_z(self):
         # Penalize z axis base linear velocity
-        return torch.square(self.base_lin_vel[:, 2]) *  (self.commands[:, 4] >= 0.735)
+        return torch.square(self.base_lin_vel[:, 2]) * self._high_command_mask()
     
     def _reward_ang_vel_xy(self):
         # Penalize xy axes base angular velocity
@@ -1248,13 +1277,16 @@ class LeggedRobot(BaseTask):
         base_height_r = self.root_states[:, 2] - self.feet_pos[:, 1, 2]
         base_height = torch.max(base_height_l, base_height_r)
         height_error = torch.abs(base_height - self.commands[:, 4] + self.cfg.asset.ankle_sole_distance)
-        return torch.exp(-height_error * 4)
+        reward = torch.exp(-height_error * 4)
+        if self.command_curriculum_enabled:
+            reward = weight_height_reward(reward, self.command_modes)
+        return reward
     
     def _reward_deviation_hip_joint(self):
-        return torch.sum(torch.square(self.dof_pos - self.default_dof_pos)[:, self.hip_joint_indices], dim=-1) *  (self.commands[:, 4] >= 0.735)
+        return torch.sum(torch.square(self.dof_pos - self.default_dof_pos)[:, self.hip_joint_indices], dim=-1) * self._high_command_mask()
     
     def _reward_deviation_ankle_joint(self):
-        return torch.sum(torch.square(self.dof_pos - self.default_dof_pos)[:, self.ankle_joint_indices], dim=-1) *  (self.commands[:, 4] >= 0.735)
+        return torch.sum(torch.square(self.dof_pos - self.default_dof_pos)[:, self.ankle_joint_indices], dim=-1) * self._high_command_mask()
     
     def _reward_deviation_knee_joint(self):
         height_error = (self.root_states[:, 2] - self.commands[:, 4])
@@ -1288,7 +1320,7 @@ class LeggedRobot(BaseTask):
         feet_height, feet_height_var = self._get_feet_heights()
         height_error = torch.square(feet_height - self.cfg.rewards.clearance_height_target).view(self.num_envs, -1)
         feet_leteral_vel = torch.sqrt(torch.sum(torch.square(feetvel_in_body_frame[:, :, :2]), dim=2)).view(self.num_envs, -1)
-        return torch.sum(height_error * feet_leteral_vel, dim=1) * (self.commands[:, 4]>=0.71)
+        return torch.sum(height_error * feet_leteral_vel, dim=1) * self._walk_command_mask()
     
     def _reward_feet_distance_lateral(self):
         cur_footpos_translated = self.feet_pos - self.root_states[:, 0:3].unsqueeze(1)
@@ -1296,7 +1328,7 @@ class LeggedRobot(BaseTask):
         for i in range(len(self.feet_indices)):
             footpos_in_body_frame[:, i, :] = quat_rotate_inverse(self.base_quat, cur_footpos_translated[:, i, :])
         foot_leteral_dis = torch.abs(footpos_in_body_frame[:, 0, 1] - footpos_in_body_frame[:, 1, 1])
-        return torch.clamp(foot_leteral_dis - self.cfg.rewards.least_feet_distance_lateral, max=0) + torch.clamp(-foot_leteral_dis + self.cfg.rewards.most_feet_distance_lateral, max=0) * (self.commands[:, 4] >= 0.735)
+        return torch.clamp(foot_leteral_dis - self.cfg.rewards.least_feet_distance_lateral, max=0) + torch.clamp(-foot_leteral_dis + self.cfg.rewards.most_feet_distance_lateral, max=0) * self._high_command_mask()
     
     def _reward_knee_distance_lateral(self):
         cur_knee_pos_translated = self.rigid_body_states[:, self.knee_indices, :3].clone() - self.root_states[:, 0:3].unsqueeze(1)
@@ -1304,7 +1336,7 @@ class LeggedRobot(BaseTask):
         for i in range(len(self.knee_indices)):
             knee_pos_in_body_frame[:, i, :] = quat_rotate_inverse(self.base_quat, cur_knee_pos_translated[:, i, :])
         knee_lateral_dis = torch.abs(knee_pos_in_body_frame[:, 0, 1] - knee_pos_in_body_frame[:, 2, 1]) + torch.abs(knee_pos_in_body_frame[:, 1, 1] - knee_pos_in_body_frame[:, 3, 1])
-        return torch.clamp(knee_lateral_dis - self.cfg.rewards.least_knee_distance_lateral * 2, max=0) + torch.clamp(-knee_lateral_dis + self.cfg.rewards.most_knee_distance_lateral * 2, max=0) * (self.commands[:, 4] >= 0.735)
+        return torch.clamp(knee_lateral_dis - self.cfg.rewards.least_knee_distance_lateral * 2, max=0) + torch.clamp(-knee_lateral_dis + self.cfg.rewards.most_knee_distance_lateral * 2, max=0) * self._high_command_mask()
     
     def _reward_feet_ground_parallel(self):
         if self.cfg.asset.use_virtual_sole_points:
@@ -1324,7 +1356,7 @@ class LeggedRobot(BaseTask):
             contact_gate = 1.0
         feet_distances = torch.norm(left_foot_pos - right_foot_pos, dim=2)
         feet_distances_var = torch.var(feet_distances, dim=1, unbiased=False)
-        return feet_distances_var * (self.commands[:, 4] >= 0.735) * contact_gate
+        return feet_distances_var * self._high_command_mask() * contact_gate
     
     def _reward_smoothness(self):
         # second order smoothness
@@ -1391,5 +1423,5 @@ class LeggedRobot(BaseTask):
     def _reward_stand_still(self):
         # Penalize motion at zero commands
         contacts = torch.sum(self.contact_forces[:, self.feet_indices, 2] < 0.1, dim=-1)
-        error_sim = (contacts) * (self.commands[:, 4] >= 0.735)
+        error_sim = contacts * self._stand_command_mask()
         return error_sim * (torch.norm(self.commands[:, :3], dim=1) < 0.1)

@@ -129,3 +129,23 @@ def build_commands(
         stage["walk_height"] - crouch_min_height
     )
     return commands
+
+
+def walk_mask(modes):
+    return modes == WALK
+
+
+def high_mask(modes):
+    return modes <= HIGH_STAND
+
+
+def stand_mask(modes):
+    return modes == HIGH_STAND
+
+
+def shape_tracking_reward(raw, modes):
+    return raw - (modes >= CROUCH_LOW).to(raw.dtype)
+
+
+def weight_height_reward(raw, modes):
+    return raw * (1.0 + (modes >= CROUCH_LOW).to(raw.dtype))
