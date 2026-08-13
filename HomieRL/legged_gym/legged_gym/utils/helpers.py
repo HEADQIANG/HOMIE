@@ -163,6 +163,8 @@ def validate_checkpoint_args(args):
             raise ValueError("--load_run is required when loading a checkpoint")
         if getattr(args, "checkpoint", None) is None:
             raise ValueError("--checkpoint is required when loading a checkpoint")
+        if args.checkpoint < 0:
+            raise ValueError("--checkpoint must be non-negative")
     return args
 
 def get_args(custom_parameters=None):

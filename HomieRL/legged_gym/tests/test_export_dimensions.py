@@ -99,6 +99,12 @@ class ExportDimensionTest(unittest.TestCase):
                 ),
                 "checkpoint",
             ),
+            (
+                types.SimpleNamespace(
+                    resume=True, warm_start=False, load_run="run", checkpoint=-1
+                ),
+                "non-negative",
+            ),
         ]
         for args, message in cases:
             with self.subTest(message=message):

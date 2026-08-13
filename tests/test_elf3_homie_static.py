@@ -396,6 +396,25 @@ def test_curriculum_evaluation_script_has_three_suites_and_stable_output():
     assert "env_cfg.noise.add_noise = False" in source
     assert "env_cfg.commands.use_random = False" in source
     assert "env_cfg.terrain.mesh_type = \"plane\"" in source
+    assert "env_cfg.env.freeze_upper_body = True" in source
+    assert "--allow_legacy_checkpoint" in source
+    assert "validate_evaluation_manifest" in source
+    assert "args.checkpoint < 0" in source
+
+
+def test_training_fails_fast_on_non_finite_commands_rewards_and_metrics():
+    step = _method_source(LEGGED_ROBOT, "step")
+    compute_reward = _method_source(LEGGED_ROBOT, "compute_reward")
+    post_step = _method_source(LEGGED_ROBOT, "post_physics_step")
+
+    assert "_assert_finite_tensor" in step
+    assert '"commands"' in step
+    assert "_assert_finite_tensor" in compute_reward
+    assert "reward term" in compute_reward
+    assert '"total reward"' in compute_reward
+    assert "_assert_finite_tensor" in post_step
+    assert "metric" in post_step
+    assert "ipdb" not in compute_reward
 
 
 def test_elf3_task_is_registered_without_replacing_g1():

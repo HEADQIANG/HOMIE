@@ -141,3 +141,15 @@ def validate_resume_contract(source, current):
     for key in ("stage", "mode_probabilities", "crouch"):
         if source.get(key) != current.get(key):
             raise ValueError(f"Resume manifest {key} does not match")
+
+
+def validate_evaluation_manifest(checkpoint, expected_stage, allow_legacy=False):
+    manifest_path = Path(checkpoint).parent / MANIFEST_NAME
+    if not manifest_path.exists():
+        if allow_legacy:
+            return None
+        raise ValueError(f"Training manifest is missing: {manifest_path}")
+    manifest = read_manifest(manifest_path)
+    if manifest.get("stage") != expected_stage:
+        raise ValueError("Checkpoint manifest stage does not match evaluation stage")
+    return manifest

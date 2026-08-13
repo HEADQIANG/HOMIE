@@ -95,6 +95,17 @@ def test_evaluate_suite_accepts_metrics_at_all_gates():
     assert result["thresholds"]["recovery.survival"] == pytest.approx(0.90)
 
 
+def test_evaluate_suite_treats_missing_samples_as_failure():
+    evaluation = load_module()
+    metrics = passing_metrics()
+    metrics["recovery"]["low_height_mae"] = None
+
+    result = evaluation.evaluate_suite(metrics, H0)
+
+    assert result["passed"] is False
+    assert result["failures"] == ["recovery.low_height_mae"]
+
+
 @pytest.mark.parametrize(
     ("section", "key", "bad_value", "failure"),
     [

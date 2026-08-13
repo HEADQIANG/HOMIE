@@ -82,7 +82,7 @@ def test_task_registry_dispatches_resume_and_warm_start_differently():
         LEGGED_GYM / "legged_gym" / "utils" / "task_registry.py"
     ).read_text()
 
-    assert "args.warm_start" in source
+    assert 'getattr(args, "warm_start", False)' in source
     assert "train_cfg.runner.warm_start_path" in source
     assert "load_optimizer=True, restore_iteration=True" in source
     assert "load_optimizer=False" in source

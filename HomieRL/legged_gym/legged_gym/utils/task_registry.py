@@ -151,7 +151,7 @@ class TaskRegistry():
             log_dir = os.path.join(log_root, datetime.now().strftime('%b%d_%H-%M-%S') + '_' + train_cfg.runner.run_name)
         
         resume = train_cfg.runner.resume
-        warm_start = args.warm_start
+        warm_start = getattr(args, "warm_start", False)
         resume_path = train_cfg.runner.resume_path
         warm_start_path = getattr(train_cfg.runner, "warm_start_path", None)
         if resume:

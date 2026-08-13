@@ -151,3 +151,41 @@ def test_task_registry_writes_and_validates_manifest_before_loading():
         "runner.load("
     )
     assert "if log_dir is not None and curriculum_cfg is not None" in source
+
+
+def test_evaluation_manifest_requires_matching_stage_or_explicit_legacy_opt_out(
+    tmp_path,
+):
+    manifest_module = load_module()
+    checkpoint = tmp_path / "model_200.pt"
+    checkpoint.touch()
+    expected_stage = {
+        "name": "H0",
+        "walk_height": 0.74,
+        "lin_vel_x": [-0.20, 0.30],
+        "lin_vel_y": [-0.10, 0.10],
+        "ang_vel_yaw": [-0.20, 0.20],
+    }
+
+    with pytest.raises(ValueError, match="manifest is missing"):
+        manifest_module.validate_evaluation_manifest(
+            checkpoint, expected_stage, allow_legacy=False
+        )
+    assert manifest_module.validate_evaluation_manifest(
+        checkpoint, expected_stage, allow_legacy=True
+    ) is None
+
+    manifest_module.write_manifest(
+        tmp_path, {"schema": 1, "stage": dict(expected_stage)}
+    )
+    loaded = manifest_module.validate_evaluation_manifest(
+        checkpoint, expected_stage, allow_legacy=False
+    )
+    assert loaded["stage"] == expected_stage
+
+    changed = dict(expected_stage)
+    changed["name"] = "H1"
+    with pytest.raises(ValueError, match="stage does not match"):
+        manifest_module.validate_evaluation_manifest(
+            checkpoint, changed, allow_legacy=False
+        )

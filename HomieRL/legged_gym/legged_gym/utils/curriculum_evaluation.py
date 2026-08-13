@@ -65,7 +65,7 @@ def evaluate_suite(metrics, velocity_limits):
     for path, threshold in thresholds.items():
         section, key = path.split(".", 1)
         value = metrics[section][key]
-        if not math.isfinite(value):
+        if value is None or not math.isfinite(value):
             failures.append(path)
         elif directions[path] == "min" and value < threshold:
             failures.append(path)

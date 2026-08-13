@@ -14,6 +14,7 @@ from legged_gym.utils.curriculum_evaluation import (
 )
 from legged_gym.utils.height_trajectory import height_at_time, set_policy_commands
 from legged_gym.utils.helpers import get_load_path
+from legged_gym.utils.training_manifest import validate_evaluation_manifest
 
 import numpy as np
 import torch
@@ -21,6 +22,12 @@ import torch
 
 CUSTOM_PARAMETERS = [
     {"name": "--output", "type": str, "required": True},
+    {
+        "name": "--allow_legacy_checkpoint",
+        "action": "store_true",
+        "default": False,
+        "help": "Allow evaluating a checkpoint without a training manifest",
+    },
 ]
 
 
@@ -34,6 +41,10 @@ def _actual_height(env):
 def _append_alive(values, tensor, alive):
     if torch.any(alive):
         values.extend(tensor[alive].detach().cpu().reshape(-1).tolist())
+
+
+def _optional_statistic(function, values):
+    return function(values) if values else None
 
 
 def _set_commands(env, obs, *, x, y, yaw, height, mode):
@@ -100,12 +111,12 @@ def evaluate_walk(env, policy, obs, stage, seed=20260813):
 
     return obs, {
         "survival": float(alive.float().mean().item()),
-        "height_mae": mae(samples["height"]),
-        "x_mae": mae(samples["x"]),
-        "y_mae": mae(samples["y"]),
-        "yaw_mae": mae(samples["yaw"]),
-        "roll_rms": rms(samples["roll"]),
-        "pitch_rms": rms(samples["pitch"]),
+        "height_mae": _optional_statistic(mae, samples["height"]),
+        "x_mae": _optional_statistic(mae, samples["x"]),
+        "y_mae": _optional_statistic(mae, samples["y"]),
+        "yaw_mae": _optional_statistic(mae, samples["yaw"]),
+        "roll_rms": _optional_statistic(rms, samples["roll"]),
+        "pitch_rms": _optional_statistic(rms, samples["pitch"]),
     }
 
 
@@ -137,14 +148,18 @@ def evaluate_static_heights(env, policy, stage):
             {
                 "height": height,
                 "survival": survival,
-                "height_mae": mae(errors),
-                "height_p90": percentile90(np.abs(errors)),
+                "height_mae": _optional_statistic(mae, errors),
+                "height_p90": _optional_statistic(
+                    percentile90, np.abs(errors).tolist()
+                ),
             }
         )
 
     return obs, {
-        "height_mae": mae(all_errors),
-        "height_p90": percentile90(np.abs(all_errors)),
+        "height_mae": _optional_statistic(mae, all_errors),
+        "height_p90": _optional_statistic(
+            percentile90, np.abs(all_errors).tolist()
+        ),
         "low_survival": min(low_survivals),
         "per_height": per_height,
     }
@@ -181,8 +196,8 @@ def evaluate_recovery(env, policy, stage):
 
     return obs, {
         "survival": float(alive.float().mean().item()),
-        "low_height_mae": mae(low_errors),
-        "final_height_mae": mae(final_errors),
+        "low_height_mae": _optional_statistic(mae, low_errors),
+        "final_height_mae": _optional_statistic(mae, final_errors),
     }
 
 
@@ -190,6 +205,7 @@ def _disable_randomization(env_cfg):
     env_cfg.noise.add_noise = False
     env_cfg.commands.use_random = False
     env_cfg.commands.heading_command = False
+    env_cfg.env.freeze_upper_body = True
     env_cfg.terrain.mesh_type = "plane"
     env_cfg.terrain.curriculum = False
     for name in dir(env_cfg.domain_rand):
@@ -209,6 +225,8 @@ def evaluate(args):
         raise ValueError("--command_stage is required")
     if args.load_run is None or args.checkpoint is None:
         raise ValueError("--load_run and --checkpoint are required")
+    if args.checkpoint < 0:
+        raise ValueError("--checkpoint must be non-negative")
 
     env_cfg, train_cfg = task_registry.get_cfgs(name=args.task)
     curriculum_cfg = env_cfg.commands.crouch_walk_curriculum
@@ -225,6 +243,11 @@ def evaluate(args):
         ),
         load_run=args.load_run,
         checkpoint=args.checkpoint,
+    )
+    validate_evaluation_manifest(
+        checkpoint,
+        stage,
+        allow_legacy=args.allow_legacy_checkpoint,
     )
     runner.load(checkpoint, load_optimizer=False, restore_iteration=False)
     policy = runner.get_inference_policy(device=env.device)

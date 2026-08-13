@@ -127,6 +127,8 @@ class LeggedRobot(BaseTask):
         Args:
             actions (torch.Tensor): Tensor of shape (num_envs, num_actions_per_env)
         """
+        self._assert_finite_tensor(actions, "actions")
+        self._assert_finite_tensor(self.commands, "commands")
         clip_actions = self.cfg.normalization.clip_actions
         self._update_upper_body_actions()
         self.policy_actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
@@ -220,6 +222,7 @@ class LeggedRobot(BaseTask):
         self.joint_powers = torch.cat((self.joint_powers[:, 1:], joint_power), dim=1)
 
         self._post_physics_step_callback()
+        self._assert_finite_tensor(self.commands, "commands")
 
         # compute observations, rewards, resets, ...
         self.check_termination()
@@ -241,6 +244,8 @@ class LeggedRobot(BaseTask):
                 self.base_lin_vel,
                 self.base_ang_vel[:, 2],
             )
+            for name, value in self.extras["metrics"].items():
+                self._assert_finite_tensor(value, f"metric {name}")
         else:
             self.extras.pop("metrics", None)
         self.reset_idx(env_ids)
@@ -347,8 +352,7 @@ class LeggedRobot(BaseTask):
         for i in range(len(self.reward_functions)):
             name = self.reward_names[i]
             rew = self.reward_functions[i]() * self.reward_scales[name]
-            if torch.isnan(rew).any():
-                import ipdb; ipdb.set_trace()
+            self._assert_finite_tensor(rew, f"reward term {name}")
             self.rew_buf += rew
             self.episode_sums[name] += rew
         if self.cfg.rewards.only_positive_rewards:
@@ -356,8 +360,15 @@ class LeggedRobot(BaseTask):
         # add termination reward after clipping
         if "termination" in self.reward_scales:
             rew = self._reward_termination() * self.reward_scales["termination"]
+            self._assert_finite_tensor(rew, "reward term termination")
             self.rew_buf += rew
             self.episode_sums["termination"] += rew
+        self._assert_finite_tensor(self.rew_buf, "total reward")
+
+    @staticmethod
+    def _assert_finite_tensor(tensor, name):
+        if not torch.isfinite(tensor).all():
+            raise RuntimeError(f"Non-finite {name} detected")
 
     def compute_observations(self):
         """ Computes observations
@@ -1236,17 +1247,17 @@ class LeggedRobot(BaseTask):
 
     #------------ reward functions----------------
     def _walk_command_mask(self):
-        if self.command_curriculum_enabled:
+        if getattr(self, "command_curriculum_enabled", False):
             return walk_mask(self.command_modes)
         return self.commands[:, 4] >= 0.71
 
     def _high_command_mask(self):
-        if self.command_curriculum_enabled:
+        if getattr(self, "command_curriculum_enabled", False):
             return high_mask(self.command_modes)
         return self.commands[:, 4] >= 0.735
 
     def _stand_command_mask(self):
-        if self.command_curriculum_enabled:
+        if getattr(self, "command_curriculum_enabled", False):
             return stand_mask(self.command_modes)
         return self.commands[:, 4] >= 0.735
 
