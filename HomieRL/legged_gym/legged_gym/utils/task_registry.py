@@ -144,7 +144,9 @@ class TaskRegistry():
             log_dir = os.path.join(log_root, datetime.now().strftime('%b%d_%H-%M-%S') + '_' + train_cfg.runner.run_name)
         
         resume = train_cfg.runner.resume
+        warm_start = args.warm_start
         resume_path = train_cfg.runner.resume_path
+        warm_start_path = getattr(train_cfg.runner, "warm_start_path", None)
         if resume:
             if resume_path is None:
                 if log_root is None:
@@ -155,12 +157,34 @@ class TaskRegistry():
                     checkpoint=train_cfg.runner.checkpoint,
                 )
             train_cfg.runner.resume_path = resume_path
+        elif warm_start:
+            if warm_start_path is None:
+                if log_root is None:
+                    raise ValueError(
+                        "Cannot warm-start from log_root=None without setting "
+                        "runner.warm_start_path"
+                    )
+                warm_start_path = get_load_path(
+                    log_root,
+                    load_run=train_cfg.runner.load_run,
+                    checkpoint=train_cfg.runner.checkpoint,
+                )
+            train_cfg.runner.warm_start_path = warm_start_path
 
         train_cfg_dict = class_to_dict(train_cfg)
         runner = HIMOnPolicyRunner(env, train_cfg_dict, log_dir, device=args.rl_device)
         if resume:
             print(f"Loading model from: {resume_path}")
-            runner.load(resume_path)
+            runner.load(
+                resume_path, load_optimizer=True, restore_iteration=True
+            )
+        elif warm_start:
+            print(f"Warm-starting model from: {warm_start_path}")
+            runner.load(
+                warm_start_path,
+                load_optimizer=False,
+                restore_iteration=False,
+            )
         return runner, train_cfg
 
 # make global task registry
