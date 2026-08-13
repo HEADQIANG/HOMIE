@@ -39,6 +39,13 @@ from rsl_rl.runners import HIMOnPolicyRunner
 
 from legged_gym import LEGGED_GYM_ROOT_DIR, LEGGED_GYM_ENVS_DIR
 from .helpers import get_args, update_cfg_from_args, class_to_dict, get_load_path, set_seed, parse_sim_params
+from .training_manifest import (
+    MANIFEST_NAME,
+    build_manifest,
+    read_manifest,
+    validate_resume_contract,
+    write_manifest,
+)
 from legged_gym.envs.base.legged_robot_config import LeggedRobotCfg, LeggedRobotCfgPPO
 
 class TaskRegistry():
@@ -173,6 +180,32 @@ class TaskRegistry():
 
         train_cfg_dict = class_to_dict(train_cfg)
         runner = HIMOnPolicyRunner(env, train_cfg_dict, log_dir, device=args.rl_device)
+        curriculum_cfg = getattr(
+            env.cfg.commands, "crouch_walk_curriculum", None
+        )
+        current_manifest = None
+        if log_dir is not None and curriculum_cfg is not None:
+            source_checkpoint = (
+                resume_path if resume else warm_start_path if warm_start else None
+            )
+            load_mode = (
+                "resume" if resume else "warm_start" if warm_start else "fresh"
+            )
+            current_manifest = build_manifest(
+                curriculum_cfg=curriculum_cfg,
+                command_resampling_time=env.cfg.commands.resampling_time,
+                seed=env.cfg.seed,
+                rewards_cfg=env.cfg.rewards,
+                source_checkpoint=source_checkpoint,
+                load_mode=load_mode,
+                repo_root=LEGGED_GYM_ROOT_DIR,
+            )
+            if resume:
+                source_manifest = read_manifest(
+                    os.path.join(os.path.dirname(resume_path), MANIFEST_NAME)
+                )
+                validate_resume_contract(source_manifest, current_manifest)
+            write_manifest(log_dir, current_manifest)
         if resume:
             print(f"Loading model from: {resume_path}")
             runner.load(
