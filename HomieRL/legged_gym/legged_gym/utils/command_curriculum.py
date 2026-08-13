@@ -1,0 +1,80 @@
+import math
+
+
+WALK = 0
+HIGH_STAND = 1
+CROUCH_LOW = 2
+CROUCH_FULL = 3
+MODE_NAMES = ("walk", "high_stand", "crouch_low", "crouch_full")
+
+
+def validate_curriculum_config(cfg):
+    probabilities = list(cfg.mode_probabilities)
+    if len(probabilities) != 4 or any(
+        not math.isfinite(value) or value < 0 for value in probabilities
+    ):
+        raise ValueError(
+            "mode_probabilities must contain four finite non-negative values"
+        )
+    if not math.isclose(sum(probabilities), 1.0, rel_tol=0.0, abs_tol=1e-6):
+        raise ValueError("mode_probabilities must sum to 1.0")
+
+    crouch_min_height = cfg.crouch_min_height
+    crouch_focus_max_height = cfg.crouch_focus_max_height
+    if not all(
+        math.isfinite(value)
+        for value in (crouch_min_height, crouch_focus_max_height)
+    ):
+        raise ValueError("crouch height bounds must be finite")
+    if crouch_min_height > crouch_focus_max_height:
+        raise ValueError(
+            "crouch_min_height must not exceed crouch_focus_max_height"
+        )
+
+    required = {"walk_height", "lin_vel_x", "lin_vel_y", "ang_vel_yaw"}
+    for name, preset in cfg.stage_presets.items():
+        missing = required - set(preset)
+        if missing:
+            raise ValueError(f"stage {name} missing keys: {sorted(missing)}")
+
+        walk_height = preset["walk_height"]
+        if not math.isfinite(walk_height):
+            raise ValueError(f"stage {name} walk_height must be finite")
+        if crouch_focus_max_height > walk_height:
+            raise ValueError(
+                "crouch_focus_max_height must not exceed walk_height"
+            )
+
+        for key in ("lin_vel_x", "lin_vel_y", "ang_vel_yaw"):
+            bounds = preset[key]
+            if len(bounds) != 2 or not all(
+                math.isfinite(value) for value in bounds
+            ):
+                raise ValueError(
+                    f"stage {name} {key} must contain two finite values"
+                )
+            if bounds[0] > bounds[1]:
+                raise ValueError(
+                    f"stage {name} {key} lower bound must not exceed upper bound"
+                )
+
+
+def resolve_stage(cfg, stage_name):
+    validate_curriculum_config(cfg)
+    if stage_name not in cfg.stage_presets:
+        raise ValueError(f"Unknown command stage: {stage_name}")
+
+    preset = cfg.stage_presets[stage_name]
+    return {
+        "name": stage_name,
+        "walk_height": float(preset["walk_height"]),
+        "lin_vel_x": list(preset["lin_vel_x"]),
+        "lin_vel_y": list(preset["lin_vel_y"]),
+        "ang_vel_yaw": list(preset["ang_vel_yaw"]),
+    }
+
+
+def apply_stage(cfg, stage_name):
+    preset = resolve_stage(cfg, stage_name)
+    cfg.command_stage = stage_name
+    return preset

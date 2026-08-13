@@ -231,7 +231,23 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     assert env["num_observations"] == 468
     assert env["num_one_step_privileged_obs"] == 81
     assert env["num_privileged_obs"] == 81
-    assert cfg["commands"]["ranges"]["height"] == [-0.75, 0.0]
+    assert cfg["commands"]["ranges"]["height"] == [-0.70, 0.0]
+    curriculum = cfg["commands"]["crouch_walk_curriculum"]
+    assert curriculum["enabled"] is True
+    assert curriculum["command_stage"] == "H0"
+    assert curriculum["crouch_min_height"] == 0.30
+    assert curriculum["crouch_focus_max_height"] == 0.45
+    assert curriculum["mode_probabilities"] == [0.50, 0.10, 0.25, 0.15]
+    assert list(curriculum["stage_presets"]) == [
+        "H0",
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "V1",
+        "V2",
+        "V3",
+    ]
     assert cfg["rewards"]["base_height_target"] == 1.0
 
     init_state = cfg["init_state"]

@@ -83,12 +83,69 @@ class Elf3RoughCfg(LeggedRobotCfg):
         heading_command = False
         heading_to_ang_vel = False
 
+        class crouch_walk_curriculum:
+            enabled = True
+            command_stage = "H0"
+            crouch_min_height = 0.30
+            crouch_focus_max_height = 0.45
+            mode_probabilities = [0.50, 0.10, 0.25, 0.15]
+            stage_presets = {
+                "H0": {
+                    "walk_height": 0.74,
+                    "lin_vel_x": [-0.20, 0.30],
+                    "lin_vel_y": [-0.10, 0.10],
+                    "ang_vel_yaw": [-0.20, 0.20],
+                },
+                "H1": {
+                    "walk_height": 0.82,
+                    "lin_vel_x": [-0.20, 0.30],
+                    "lin_vel_y": [-0.10, 0.10],
+                    "ang_vel_yaw": [-0.20, 0.20],
+                },
+                "H2": {
+                    "walk_height": 0.90,
+                    "lin_vel_x": [-0.20, 0.30],
+                    "lin_vel_y": [-0.10, 0.10],
+                    "ang_vel_yaw": [-0.20, 0.20],
+                },
+                "H3": {
+                    "walk_height": 0.96,
+                    "lin_vel_x": [-0.20, 0.30],
+                    "lin_vel_y": [-0.10, 0.10],
+                    "ang_vel_yaw": [-0.20, 0.20],
+                },
+                "H4": {
+                    "walk_height": 1.00,
+                    "lin_vel_x": [-0.20, 0.30],
+                    "lin_vel_y": [-0.10, 0.10],
+                    "ang_vel_yaw": [-0.20, 0.20],
+                },
+                "V1": {
+                    "walk_height": 1.00,
+                    "lin_vel_x": [-0.40, 0.60],
+                    "lin_vel_y": [-0.20, 0.20],
+                    "ang_vel_yaw": [-0.40, 0.40],
+                },
+                "V2": {
+                    "walk_height": 1.00,
+                    "lin_vel_x": [-0.60, 0.90],
+                    "lin_vel_y": [-0.35, 0.35],
+                    "ang_vel_yaw": [-0.60, 0.60],
+                },
+                "V3": {
+                    "walk_height": 1.00,
+                    "lin_vel_x": [-0.80, 1.20],
+                    "lin_vel_y": [-0.50, 0.50],
+                    "ang_vel_yaw": [-0.80, 0.80],
+                },
+            }
+
         class ranges(LeggedRobotCfg.commands.ranges):
             lin_vel_x = [-0.8, 1.2]
             lin_vel_y = [-0.5, 0.5]
             ang_vel_yaw = [-0.8, 0.8]
             heading = [-3.14, 3.14]
-            height = [-0.75, 0.0]
+            height = [-0.70, 0.0]
 
     class asset(LeggedRobotCfg.asset):
         file = "{LEGGED_GYM_ROOT_DIR}/resources/robots/elf3_description/urdf/elf3.urdf"
