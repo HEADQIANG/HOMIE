@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,3 +126,84 @@ def test_resolve_stage_rejects_unknown_name():
 
     with pytest.raises(ValueError, match="Unknown command stage"):
         curriculum.resolve_stage(make_cfg(), "V9")
+
+
+def test_sample_modes_maps_probability_boundaries():
+    curriculum = load_module()
+    draws = torch.tensor([0.0, 0.49, 0.50, 0.59, 0.60, 0.84, 0.85, 0.999])
+
+    modes = curriculum.sample_modes(draws, [0.50, 0.10, 0.25, 0.15])
+
+    assert modes.tolist() == [0, 0, 1, 1, 2, 2, 3, 3]
+
+
+def test_sample_modes_matches_configured_distribution():
+    curriculum = load_module()
+    generator = torch.Generator().manual_seed(20260813)
+    draws = torch.rand(100_000, generator=generator)
+
+    modes = curriculum.sample_modes(draws, [0.50, 0.10, 0.25, 0.15])
+    fractions = torch.bincount(modes, minlength=4).float() / modes.numel()
+
+    torch.testing.assert_close(
+        fractions,
+        torch.tensor([0.50, 0.10, 0.25, 0.15]),
+        atol=0.005,
+        rtol=0.0,
+    )
+
+
+def test_build_commands_applies_mutually_exclusive_mode_ranges():
+    curriculum = load_module()
+    modes = torch.tensor([curriculum.WALK, curriculum.HIGH_STAND,
+                          curriculum.CROUCH_LOW, curriculum.CROUCH_FULL])
+    stage = curriculum.resolve_stage(make_cfg(), "H4")
+    velocity_draws = torch.tensor(
+        [[0.25, 0.75, 1.0], [0.8, 0.8, 0.8],
+         [0.6, 0.6, 0.6], [0.4, 0.4, 0.4]]
+    )
+    height_draws = torch.tensor([0.9, 0.8, 0.5, 0.5])
+
+    commands = curriculum.build_commands(
+        modes=modes,
+        stage=stage,
+        crouch_min_height=0.30,
+        crouch_focus_max_height=0.45,
+        velocity_draws=velocity_draws,
+        height_draws=height_draws,
+    )
+
+    torch.testing.assert_close(
+        commands[0], torch.tensor([-0.075, 0.05, 0.20, 1.00])
+    )
+    torch.testing.assert_close(commands[1], torch.tensor([0.0, 0.0, 0.0, 1.00]))
+    torch.testing.assert_close(commands[2], torch.tensor([0.0, 0.0, 0.0, 0.375]))
+    torch.testing.assert_close(commands[3], torch.tensor([0.0, 0.0, 0.0, 0.65]))
+
+
+@pytest.mark.parametrize(
+    ("velocity_draws", "height_draws", "message"),
+    [
+        (torch.zeros(3, 3), torch.zeros(4), "velocity_draws shape"),
+        (torch.zeros(4, 3), torch.zeros(4, 1), "height_draws shape"),
+        (
+            torch.tensor([[float("nan"), 0.0, 0.0]]).repeat(4, 1),
+            torch.zeros(4),
+            "must be finite",
+        ),
+    ],
+)
+def test_build_commands_rejects_invalid_draws(
+    velocity_draws, height_draws, message
+):
+    curriculum = load_module()
+
+    with pytest.raises(ValueError, match=message):
+        curriculum.build_commands(
+            modes=torch.arange(4),
+            stage=curriculum.resolve_stage(make_cfg(), "H4"),
+            crouch_min_height=0.30,
+            crouch_focus_max_height=0.45,
+            velocity_draws=velocity_draws,
+            height_draws=height_draws,
+        )

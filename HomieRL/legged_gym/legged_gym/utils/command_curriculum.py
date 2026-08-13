@@ -1,5 +1,7 @@
 import math
 
+import torch
+
 
 WALK = 0
 HIGH_STAND = 1
@@ -78,3 +80,52 @@ def apply_stage(cfg, stage_name):
     preset = resolve_stage(cfg, stage_name)
     cfg.command_stage = stage_name
     return preset
+
+
+def sample_modes(draws, probabilities):
+    boundaries = torch.as_tensor(
+        probabilities, device=draws.device, dtype=draws.dtype
+    ).cumsum(0)[:-1]
+    return torch.bucketize(draws.contiguous(), boundaries, right=True).long()
+
+
+def build_commands(
+    *,
+    modes,
+    stage,
+    crouch_min_height,
+    crouch_focus_max_height,
+    velocity_draws,
+    height_draws,
+):
+    if velocity_draws.shape != (modes.numel(), 3):
+        raise ValueError("velocity_draws shape must be [num_modes, 3]")
+    if height_draws.shape != modes.shape:
+        raise ValueError("height_draws shape must match modes")
+    if not torch.isfinite(velocity_draws).all() or not torch.isfinite(
+        height_draws
+    ).all():
+        raise ValueError("command random draws must be finite")
+
+    commands = torch.zeros(
+        modes.numel(), 4, device=modes.device, dtype=velocity_draws.dtype
+    )
+    walk = modes == WALK
+    for column, key in enumerate(
+        ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
+    ):
+        lower, upper = stage[key]
+        commands[walk, column] = lower + velocity_draws[walk, column] * (
+            upper - lower
+        )
+
+    commands[modes <= HIGH_STAND, 3] = stage["walk_height"]
+    crouch_low = modes == CROUCH_LOW
+    commands[crouch_low, 3] = crouch_min_height + height_draws[crouch_low] * (
+        crouch_focus_max_height - crouch_min_height
+    )
+    crouch_full = modes == CROUCH_FULL
+    commands[crouch_full, 3] = crouch_min_height + height_draws[crouch_full] * (
+        stage["walk_height"] - crouch_min_height
+    )
+    return commands

@@ -46,6 +46,12 @@ from legged_gym import LEGGED_GYM_ROOT_DIR
 from legged_gym.envs.base.base_task import BaseTask
 from legged_gym.utils.math import quat_apply_yaw, wrap_to_pi, torch_rand_sqrt_float
 from legged_gym.utils.helpers import class_to_dict
+from legged_gym.utils.command_curriculum import (
+    WALK,
+    build_commands,
+    resolve_stage,
+    sample_modes,
+)
 from legged_gym.utils.sole_geometry import make_sole_offsets, sole_points_from_link_pose
 from .legged_robot_config import LeggedRobotCfg
 import threading
@@ -543,6 +549,27 @@ class LeggedRobot(BaseTask):
         if not self.cfg.commands.use_random:
             return
 
+        if self.command_curriculum_enabled:
+            num_envs = len(env_ids)
+            modes = sample_modes(
+                torch.rand(num_envs, device=self.device),
+                self.command_curriculum_cfg.mode_probabilities,
+            )
+            sampled_commands = build_commands(
+                modes=modes,
+                stage=self.command_curriculum_stage,
+                crouch_min_height=self.command_curriculum_cfg.crouch_min_height,
+                crouch_focus_max_height=(
+                    self.command_curriculum_cfg.crouch_focus_max_height
+                ),
+                velocity_draws=torch.rand(num_envs, 3, device=self.device),
+                height_draws=torch.rand(num_envs, device=self.device),
+            )
+            self.command_modes[env_ids] = modes
+            self.commands[env_ids, 0:3] = sampled_commands[:, 0:3]
+            self.commands[env_ids, 4] = sampled_commands[:, 3]
+            return
+
         set_x = torch.rand(len(env_ids), 1).to(self.device)
         is_height = set_x < 1/3
         is_vel = set_x > 1/2
@@ -772,6 +799,9 @@ class LeggedRobot(BaseTask):
         self.last_dof_vel = torch.zeros_like(self.dof_vel)
         self.last_root_vel = torch.zeros_like(self.root_states[:, 7:13])
         self.commands = torch.zeros(self.num_envs, self.cfg.commands.num_commands, dtype=torch.float, device=self.device, requires_grad=False) # x vel, y vel, yaw vel, heading
+        self.command_modes = torch.full(
+            (self.num_envs,), WALK, dtype=torch.long, device=self.device
+        ) if self.command_curriculum_enabled else None
         self.commands_scale = torch.tensor([self.obs_scales.lin_vel, self.obs_scales.lin_vel, self.obs_scales.ang_vel], device=self.device, requires_grad=False,) # TODO change this
         self.feet_air_time = torch.zeros(self.num_envs, self.feet_indices.shape[0], dtype=torch.float, device=self.device, requires_grad=False)
         self.feet_max_height = torch.zeros(self.num_envs, self.feet_indices.shape[0], dtype=torch.float, device=self.device, requires_grad=False)
@@ -1067,6 +1097,19 @@ class LeggedRobot(BaseTask):
         self.obs_scales = self.cfg.normalization.obs_scales
         self.reward_scales = class_to_dict(self.cfg.rewards.scales)
         self.command_ranges = class_to_dict(self.cfg.commands.ranges)
+        self.command_curriculum_cfg = getattr(
+            self.cfg.commands, "crouch_walk_curriculum", None
+        )
+        self.command_curriculum_enabled = bool(
+            self.command_curriculum_cfg is not None
+            and self.command_curriculum_cfg.enabled
+        )
+        self.command_curriculum_stage = None
+        if self.command_curriculum_enabled:
+            self.command_curriculum_stage = resolve_stage(
+                self.command_curriculum_cfg,
+                self.command_curriculum_cfg.command_stage,
+            )
         self.cfg.terrain.curriculum = False
         self.max_episode_length_s = self.cfg.env.episode_length_s
         self.max_episode_length = np.ceil(self.max_episode_length_s / self.dt)

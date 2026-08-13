@@ -173,6 +173,15 @@ def _find_class_source(path, class_name):
     raise AssertionError(f"{class_name} not found in {path}")
 
 
+def _method_source(path, method_name):
+    source = path.read_text()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == method_name:
+            return ast.get_source_segment(source, node)
+    raise AssertionError(f"{method_name} not found in {path}")
+
+
 def _run_legged_robot_behavior_script(script):
     env = os.environ.copy()
     env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), env["PATH"]))
@@ -283,6 +292,27 @@ def test_elf3_config_exposes_homie_training_dimensions_and_joint_mapping():
     assert mirror["action_mirror_signs"] == ELF3_ACTION_MIRROR_SIGNS
     assert mirror["obs_mirror_signs"] == [1, -1, -1, 1, -1, 1, -1, 1, -1, 1]
     assert mirror["critic_tail_mirror_signs"] == [1, -1, 1]
+
+
+def test_command_curriculum_is_explicitly_gated_in_shared_environment():
+    source = LEGGED_ROBOT.read_text()
+    parse_cfg = _method_source(LEGGED_ROBOT, "_parse_cfg")
+    init_buffers = _method_source(LEGGED_ROBOT, "_init_buffers")
+    resample = _method_source(LEGGED_ROBOT, "_resample_commands")
+
+    assert "command_curriculum_enabled" in parse_cfg
+    assert "resolve_stage" in parse_cfg
+    assert "self.command_modes" in init_buffers
+    assert "self.command_modes" not in _method_source(
+        LEGGED_ROBOT, "compute_observations"
+    )
+    assert "if not self.cfg.commands.use_random:" in resample
+    assert "if self.command_curriculum_enabled:" in resample
+    assert "sample_modes" in resample
+    assert "build_commands" in resample
+    assert "self.commands[env_ids, 0:3]" in resample
+    assert "self.commands[env_ids, 4]" in resample
+    assert source.count("command_curriculum_enabled") >= 3
 
 
 def test_elf3_task_is_registered_without_replacing_g1():
