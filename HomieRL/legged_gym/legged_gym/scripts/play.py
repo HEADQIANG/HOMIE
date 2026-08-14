@@ -36,6 +36,10 @@ import onnxruntime as ort
 import isaacgym
 from legged_gym.envs import *
 from legged_gym.utils import  get_args, export_policy_as_jit, task_registry, Logger
+from legged_gym.utils.command_curriculum import (
+    configure_inference_stage,
+    resolve_inference_height_start,
+)
 from legged_gym.utils.height_trajectory import (
     height_at_time,
     set_policy_commands,
@@ -58,7 +62,7 @@ PLAY_CUSTOM_PARAMETERS = [
         "name": "--height_start",
         "type": float,
         "default": None,
-        "help": "Starting and final height in meters. Defaults to base_height_target.",
+        "help": "Starting and final height in meters. Defaults to the selected stage walk_height or base_height_target.",
     },
     {
         "name": "--height_min",
@@ -97,11 +101,20 @@ def load_onnx_policy():
 def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
 
     env_cfg, train_cfg = task_registry.get_cfgs(name=args.task)
+    stage = configure_inference_stage(
+        commands_cfg=env_cfg.commands,
+        stage_name=args.command_stage,
+        task_name=args.task,
+    )
     training_height_min, training_height_max = training_height_bounds(
         base_height_target=env_cfg.rewards.base_height_target,
         height_offsets=env_cfg.commands.ranges.height,
     )
-    height_start = env_cfg.rewards.base_height_target if args.height_start is None else args.height_start
+    height_start = resolve_inference_height_start(
+        stage=stage,
+        requested_height=args.height_start,
+        base_height_target=env_cfg.rewards.base_height_target,
+    )
     height_min = training_height_min if args.height_min is None else args.height_min
     validate_height_trajectory(
         height_start=height_start,

@@ -125,6 +125,24 @@ class ExportDimensionTest(unittest.TestCase):
             train_source.index("task_registry.make_env"),
         )
 
+    def test_play_applies_inference_stage_before_height_and_environment(self):
+        play_source = (
+            PROJECT_ROOT / "legged_gym" / "scripts" / "play.py"
+        ).read_text()
+
+        self.assertIn("configure_inference_stage(", play_source)
+        self.assertIn("resolve_inference_height_start(", play_source)
+        self.assertLess(
+            play_source.index("configure_inference_stage("),
+            play_source.index("training_height_bounds("),
+        )
+        self.assertLess(
+            play_source.index("configure_inference_stage("),
+            play_source.index("task_registry.make_env"),
+        )
+        self.assertIn("stage=stage", play_source)
+        self.assertIn("requested_height=args.height_start", play_source)
+
     def test_him_exporter_uses_configured_one_step_observation_width(self):
         helpers = _load_module("helpers_under_test", "legged_gym/utils/helpers.py")
         exporter = helpers.PolicyExporterHIM(
