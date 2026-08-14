@@ -82,6 +82,32 @@ def apply_stage(cfg, stage_name):
     return preset
 
 
+def configure_inference_stage(commands_cfg, stage_name, task_name):
+    curriculum_cfg = getattr(commands_cfg, "crouch_walk_curriculum", None)
+    enabled = curriculum_cfg is not None and getattr(
+        curriculum_cfg, "enabled", False
+    )
+    if not enabled:
+        if stage_name is not None:
+            raise ValueError(
+                f"Task {task_name} does not enable the crouch/walk curriculum"
+            )
+        return None
+    if stage_name is None:
+        raise ValueError("--command_stage is required")
+    return apply_stage(curriculum_cfg, stage_name)
+
+
+def resolve_inference_height_start(
+    *, stage, requested_height, base_height_target
+):
+    if requested_height is not None:
+        return requested_height
+    if stage is not None:
+        return stage["walk_height"]
+    return base_height_target
+
+
 def sample_modes(draws, probabilities):
     boundaries = torch.as_tensor(
         probabilities, device=draws.device, dtype=draws.dtype

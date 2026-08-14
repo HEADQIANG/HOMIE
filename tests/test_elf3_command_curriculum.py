@@ -128,6 +128,77 @@ def test_resolve_stage_rejects_unknown_name():
         curriculum.resolve_stage(make_cfg(), "V9")
 
 
+def test_configure_inference_stage_requires_explicit_stage():
+    curriculum = load_module()
+    commands_cfg = SimpleNamespace(crouch_walk_curriculum=make_cfg())
+
+    with pytest.raises(ValueError, match="--command_stage is required"):
+        curriculum.configure_inference_stage(
+            commands_cfg=commands_cfg,
+            stage_name=None,
+            task_name="elf3",
+        )
+
+
+@pytest.mark.parametrize(
+    ("stage_name", "walk_height"), [("H0", 0.74), ("H4", 1.0)]
+)
+def test_configure_inference_stage_applies_selected_stage(
+    stage_name, walk_height
+):
+    curriculum = load_module()
+    cfg = make_cfg()
+
+    stage = curriculum.configure_inference_stage(
+        commands_cfg=SimpleNamespace(crouch_walk_curriculum=cfg),
+        stage_name=stage_name,
+        task_name="elf3",
+    )
+
+    assert stage["name"] == stage_name
+    assert stage["walk_height"] == walk_height
+    assert cfg.command_stage == stage_name
+
+
+def test_configure_inference_stage_preserves_non_curriculum_tasks():
+    curriculum = load_module()
+    commands_cfg = SimpleNamespace()
+
+    assert curriculum.configure_inference_stage(
+        commands_cfg=commands_cfg,
+        stage_name=None,
+        task_name="g1",
+    ) is None
+
+    with pytest.raises(ValueError, match="does not enable"):
+        curriculum.configure_inference_stage(
+            commands_cfg=commands_cfg,
+            stage_name="H0",
+            task_name="g1",
+        )
+
+
+@pytest.mark.parametrize(
+    ("stage", "requested_height", "expected"),
+    [
+        ({"walk_height": 0.82}, None, 0.82),
+        ({"walk_height": 0.82}, 0.75, 0.75),
+        (None, None, 1.0),
+        (None, 0.90, 0.90),
+    ],
+)
+def test_resolve_inference_height_start(stage, requested_height, expected):
+    curriculum = load_module()
+
+    actual = curriculum.resolve_inference_height_start(
+        stage=stage,
+        requested_height=requested_height,
+        base_height_target=1.0,
+    )
+
+    assert actual == expected
+
+
 def test_sample_modes_maps_probability_boundaries():
     curriculum = load_module()
     draws = torch.tensor(
