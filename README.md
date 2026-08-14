@@ -134,7 +134,7 @@ python legged_gym/legged_gym/scripts/train.py \
   --run_name elf3_homie \
   --rl_device cuda:0
 
-## 推理命令
+## 下蹲推理命令
 conda activate homie
 cd /home/hpf/yuelk/HOMIE_ELF3/HomieRL
 
@@ -146,7 +146,7 @@ python legged_gym/legged_gym/scripts/play.py \
   --load_run Aug14_10-43-52_elf3_dual_capability_H3 \
   --checkpoint 799 \
   --rl_device cuda:0 \
-  --height_trajectory \
+  --play_mode crouch \
   --height_min 0.30 \
   --height_initial_hold_s 1 \
   --height_down_s 3 \
@@ -158,6 +158,27 @@ python legged_gym/legged_gym/scripts/play.py \
 下蹲到 `0.30 m`，保持 `1 s`，再用 `3 s` 站回 `0.96 m`。更换 policy 时，
 `--command_stage` 必须与 checkpoint 的 `training_manifest.json` 一致。
 `--freeze_upper_body` 会让腰部和双臂保持配置中的默认关节位置。
+
+## 走路推理命令
+
+```bash
+python legged_gym/legged_gym/scripts/play.py \
+  --task elf3 \
+  --num_envs 1 \
+  --resume \
+  --command_stage H3 \
+  --load_run Aug14_10-43-52_elf3_dual_capability_H3 \
+  --checkpoint 799 \
+  --rl_device cuda:0 \
+  --play_mode walk \
+  --x_vel 0.2 \
+  --y_vel 0.0 \
+  --yaw_vel 0.0 \
+  --freeze_upper_body
+```
+
+该命令让 H3 policy 在默认 `walk_height=0.96 m` 下以 `0.2 m/s` 前进。速度必须位于
+当前阶段的训练范围内；切换 policy 时必须同步修改阶段、run 名称和 checkpoint。
 
 ## ELF3 下蹲与高位行走双能力课程
 

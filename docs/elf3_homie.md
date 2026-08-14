@@ -1108,7 +1108,8 @@ python legged_gym/legged_gym/scripts/play.py \
   --resume \
   --command_stage H3 \
   --load_run Aug14_10-43-52_elf3_dual_capability_H3 \
-  --checkpoint 799
+  --checkpoint 799 \
+  --play_mode walk
 ```
 
 `--command_stage` 必须与 checkpoint 的 `training_manifest.json` 一致；测试其他阶段

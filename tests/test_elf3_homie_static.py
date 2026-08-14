@@ -593,6 +593,15 @@ def test_documented_elf3_play_commands_include_explicit_stage():
         assert commands, path
         for command in commands:
             assert "--command_stage" in command, path
+            assert "--play_mode" in command, path
+
+
+def test_readme_documents_both_elf3_play_modes():
+    source = (ROOT / "README.md").read_text()
+
+    assert "--play_mode crouch" in source
+    assert "--play_mode walk" in source
+    assert "--x_vel 0.2" in source
 
 
 def test_elf3_policy_action_scatter_targets_only_leg_dofs():
