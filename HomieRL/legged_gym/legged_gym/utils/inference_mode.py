@@ -39,7 +39,10 @@ def resolve_play_command(
         }
 
     command = {"mode": WALK}
-    for name, default in WALK_DEFAULTS.items():
+    defaults = WALK_DEFAULTS
+    if stage is None:
+        defaults = {**WALK_DEFAULTS, "x_vel": 0.0}
+    for name, default in defaults.items():
         command[name] = default if requested[name] is None else requested[name]
     if stage is not None:
         for name, range_name in STAGE_RANGES.items():

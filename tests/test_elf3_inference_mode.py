@@ -212,3 +212,16 @@ def test_non_curriculum_walk_only_requires_finite_velocity():
         -1.0,
         3.0,
     )
+
+
+def test_non_curriculum_default_preserves_zero_velocity():
+    module = load_module()
+
+    command = resolve(module, stage=None)
+
+    assert command == {
+        "mode": "walk",
+        "x_vel": 0.0,
+        "y_vel": 0.0,
+        "yaw_vel": 0.0,
+    }

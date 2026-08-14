@@ -63,7 +63,7 @@ PLAY_CUSTOM_PARAMETERS = [
         "name": "--x_vel",
         "type": float,
         "default": None,
-        "help": "Forward velocity for walk mode. Defaults to 0.2 m/s.",
+        "help": "Forward velocity for walk mode. Staged policies default to 0.2 m/s.",
     },
     {
         "name": "--y_vel",
