@@ -143,6 +143,19 @@ class ExportDimensionTest(unittest.TestCase):
         self.assertIn("stage=stage", play_source)
         self.assertIn("requested_height=args.height_start", play_source)
 
+    def test_play_exposes_and_resolves_dual_inference_modes(self):
+        play_source = (
+            PROJECT_ROOT / "legged_gym" / "scripts" / "play.py"
+        ).read_text()
+
+        for parameter in ("--play_mode", "--x_vel", "--y_vel", "--yaw_vel"):
+            self.assertIn(parameter, play_source)
+        self.assertIn("resolve_play_command(", play_source)
+        self.assertLess(
+            play_source.index("resolve_play_command("),
+            play_source.index("task_registry.make_env"),
+        )
+
     def test_him_exporter_uses_configured_one_step_observation_width(self):
         helpers = _load_module("helpers_under_test", "legged_gym/utils/helpers.py")
         exporter = helpers.PolicyExporterHIM(

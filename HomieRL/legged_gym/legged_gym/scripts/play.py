@@ -46,12 +46,37 @@ from legged_gym.utils.height_trajectory import (
     training_height_bounds,
     validate_height_trajectory,
 )
+from legged_gym.utils.inference_mode import CROUCH, resolve_play_command
 
 import numpy as np
 import torch
 
 
 PLAY_CUSTOM_PARAMETERS = [
+    {
+        "name": "--play_mode",
+        "type": str,
+        "default": None,
+        "help": "Inference mode: crouch or walk. Defaults to walk.",
+    },
+    {
+        "name": "--x_vel",
+        "type": float,
+        "default": None,
+        "help": "Forward velocity for walk mode. Defaults to 0.2 m/s.",
+    },
+    {
+        "name": "--y_vel",
+        "type": float,
+        "default": None,
+        "help": "Lateral velocity for walk mode. Defaults to 0.0 m/s.",
+    },
+    {
+        "name": "--yaw_vel",
+        "type": float,
+        "default": None,
+        "help": "Yaw velocity for walk mode. Defaults to 0.0 rad/s.",
+    },
     {
         "name": "--height_trajectory",
         "action": "store_true",
@@ -98,13 +123,21 @@ def load_onnx_policy():
         return torch.tensor(ort_outs[0], device="cuda:0")
     return run_inference
 
-def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
+def play(args):
 
     env_cfg, train_cfg = task_registry.get_cfgs(name=args.task)
     stage = configure_inference_stage(
         commands_cfg=env_cfg.commands,
         stage_name=args.command_stage,
         task_name=args.task,
+    )
+    play_command = resolve_play_command(
+        play_mode=args.play_mode,
+        height_trajectory=args.height_trajectory,
+        x_vel=args.x_vel,
+        y_vel=args.y_vel,
+        yaw_vel=args.yaw_vel,
+        stage=stage,
     )
     training_height_min, training_height_max = training_height_bounds(
         base_height_target=env_cfg.rewards.base_height_target,
@@ -155,9 +188,9 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
     env_cfg.env.freeze_upper_body = args.freeze_upper_body
     # prepare environment
     env, _ = task_registry.make_env(name=args.task, args=args, env_cfg=env_cfg)
-    env.commands[:, 0] = x_vel
-    env.commands[:, 1] = y_vel
-    env.commands[:, 2] = yaw_vel
+    env.commands[:, 0] = play_command["x_vel"]
+    env.commands[:, 1] = play_command["y_vel"]
+    env.commands[:, 2] = play_command["yaw_vel"]
     env.commands[:, 4] = height_start
     env.action_curriculum_ratio = 0.0
     # load policy
@@ -178,7 +211,7 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
     obs, _ = env.reset()
     for step in range(10*int(env.max_episode_length)):
         command_height = height_start
-        if args.height_trajectory:
+        if play_command["mode"] == CROUCH:
             command_height = height_at_time(
                 elapsed_s=step * env.dt,
                 height_start=height_start,
@@ -194,9 +227,9 @@ def play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0):
             actor_proprioceptive_obs_length=env.actor_proprioceptive_obs_length,
             one_step_obs=env.num_one_step_obs,
             command_scale=env.commands_scale,
-            x_vel=x_vel,
-            y_vel=y_vel,
-            yaw_vel=yaw_vel,
+            x_vel=play_command["x_vel"],
+            y_vel=play_command["y_vel"],
+            yaw_vel=play_command["yaw_vel"],
             height=command_height,
         )
         actions = policy(obs.detach())
@@ -210,4 +243,4 @@ if __name__ == '__main__':
     RECORD_FRAMES = False
     MOVE_CAMERA = False
     args = get_args(custom_parameters=PLAY_CUSTOM_PARAMETERS)
-    play(args, x_vel=0.0, y_vel=0.0, yaw_vel=0.0)
+    play(args)

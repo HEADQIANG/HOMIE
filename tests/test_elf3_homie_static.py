@@ -559,9 +559,17 @@ def test_elf3_play_uses_deterministic_inference_configuration():
     ]:
         assert f"env_cfg.domain_rand.{setting} = False" in source
     assert "obs, _ = env.reset()" in source
-    assert "x_vel=0.0" in source
-    assert "y_vel=0.0" in source
-    assert "yaw_vel=0.0" in source
+
+
+def test_elf3_play_switches_between_crouch_and_walk_commands():
+    source = PLAY_SCRIPT.read_text()
+
+    assert 'play_command["mode"] == CROUCH' in source
+    assert 'x_vel=play_command["x_vel"]' in source
+    assert 'y_vel=play_command["y_vel"]' in source
+    assert 'yaw_vel=play_command["yaw_vel"]' in source
+    assert "play(args)" in source
+    assert "play(args, x_vel=" not in source
 
 
 def test_documented_elf3_play_commands_include_explicit_stage():
