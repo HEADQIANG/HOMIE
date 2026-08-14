@@ -564,6 +564,29 @@ def test_elf3_play_uses_deterministic_inference_configuration():
     assert "yaw_vel=0.0" in source
 
 
+def test_documented_elf3_play_commands_include_explicit_stage():
+    for path in (ROOT / "README.md", ROOT / "docs" / "elf3_homie.md"):
+        lines = path.read_text().splitlines()
+        commands = []
+        for index, line in enumerate(lines):
+            if "play.py" not in line:
+                continue
+            command = []
+            for command_line in lines[index : index + 20]:
+                if command and (
+                    not command_line.strip() or command_line.strip() == "```"
+                ):
+                    break
+                command.append(command_line)
+            block = "\n".join(command)
+            if "--task elf3" in block:
+                commands.append(block)
+
+        assert commands, path
+        for command in commands:
+            assert "--command_stage" in command, path
+
+
 def test_elf3_policy_action_scatter_targets_only_leg_dofs():
     lower_indices = torch.tensor(list(range(2, 14)), dtype=torch.long)
     upper_indices = torch.tensor(UPPER_INDICES, dtype=torch.long)
