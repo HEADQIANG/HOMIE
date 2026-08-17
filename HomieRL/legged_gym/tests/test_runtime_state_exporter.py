@@ -1,4 +1,5 @@
 import importlib
+import itertools
 import json
 import math
 import importlib.util
@@ -217,18 +218,29 @@ class PlayFakeEnv:
         return torch.zeros(1, 8), None, None, None, None, None, None
 
 
-_PLAY_MODULE = None
+_PLAY_MODULE_SEQUENCE = itertools.count()
 
 
 def _load_play_module():
-    global _PLAY_MODULE
-    if _PLAY_MODULE is not None:
-        return _PLAY_MODULE
-
     package = importlib.import_module("legged_gym")
     package_path = Path(package.__file__).resolve().parent
-    dependency_names = ("isaacgym", "legged_gym.envs", "legged_gym.utils")
-    previous_modules = {name: sys.modules.get(name) for name in dependency_names}
+    module_path = package_path / "scripts" / "play.py"
+    dependency_names = (
+        "isaacgym",
+        "legged_gym.envs",
+        "legged_gym.utils",
+        "legged_gym.utils.command_curriculum",
+        "legged_gym.utils.height_trajectory",
+        "legged_gym.utils.inference_mode",
+        "legged_gym.utils.runtime_state_exporter",
+    )
+    missing = object()
+    previous_modules = {
+        name: sys.modules.get(name, missing) for name in dependency_names
+    }
+    previous_attributes = {
+        name: getattr(package, name, missing) for name in ("envs", "utils")
+    }
 
     isaacgym_stub = types.ModuleType("isaacgym")
     envs_stub = types.ModuleType("legged_gym.envs")
@@ -241,19 +253,30 @@ def _load_play_module():
     sys.modules["isaacgym"] = isaacgym_stub
     sys.modules["legged_gym.envs"] = envs_stub
     sys.modules["legged_gym.utils"] = utils_stub
+    package.envs = envs_stub
+    package.utils = utils_stub
     try:
-        module = importlib.import_module("legged_gym.scripts.play")
+        module_name = "_play_runtime_export_under_test_%d" % next(
+            _PLAY_MODULE_SEQUENCE
+        )
+        spec = importlib.util.spec_from_file_location(module_name, module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
     finally:
         for name, previous_module in previous_modules.items():
-            if previous_module is None:
+            if previous_module is missing:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = previous_module
+        for name, previous_attribute in previous_attributes.items():
+            if previous_attribute is missing:
+                if hasattr(package, name):
+                    delattr(package, name)
+            else:
+                setattr(package, name, previous_attribute)
 
-    expected_path = Path(__file__).resolve().parents[1] / "legged_gym" / "scripts" / "play.py"
-    assert Path(module.__file__).resolve() == expected_path
-    _PLAY_MODULE = module
-    return _PLAY_MODULE
+    assert Path(module.__file__).resolve() == module_path
+    return module
 
 
 def _play_args(*, runtime_export_dir=None, task="elf3"):
@@ -337,6 +360,109 @@ def _configure_play_runtime(monkeypatch, play_module, events):
     return env
 
 
+def _install_tracking_exporter(monkeypatch, play_module, events):
+    class TrackingExporter:
+        def __init__(self, actual_env, actual_output_dir, *, task):
+            events.append(("exporter_init", actual_env, actual_output_dir, task))
+
+        def __enter__(self):
+            events.append(("exporter_enter",))
+            return self
+
+        def capture_reset_snapshot(self):
+            events.append(("capture_reset_snapshot",))
+
+        def record_contact_step(self, step):
+            events.append(("record_contact_step", step))
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            events.append(("exporter_exit", exc_type))
+
+    monkeypatch.setattr(play_module, "RuntimeStateExporter", TrackingExporter)
+
+
+def test_play_runtime_export_loader_restores_package_import_state():
+    package = importlib.import_module("legged_gym")
+    missing = object()
+    previous_scripts_module = sys.modules.get("legged_gym.scripts", missing)
+    previous_scripts_attribute = getattr(package, "scripts", missing)
+    scripts_package = importlib.import_module("legged_gym.scripts")
+    package_path = Path(package.__file__).resolve().parent
+    module_names = (
+        "isaacgym",
+        "legged_gym.envs",
+        "legged_gym.utils",
+        "legged_gym.utils.command_curriculum",
+        "legged_gym.utils.height_trajectory",
+        "legged_gym.utils.inference_mode",
+        "legged_gym.utils.runtime_state_exporter",
+        "legged_gym.scripts.play",
+    )
+    previous_modules = {name: sys.modules.get(name, missing) for name in module_names}
+    previous_attributes = {
+        name: getattr(package, name, missing) for name in ("envs", "utils")
+    }
+    previous_play_attribute = getattr(scripts_package, "play", missing)
+
+    baseline_isaacgym = types.ModuleType("isaacgym")
+    baseline_envs = types.ModuleType("legged_gym.envs")
+    baseline_utils = types.ModuleType("legged_gym.utils")
+    baseline_utils.__path__ = [str(package_path / "utils")]
+    baseline_utils.get_args = lambda **kwargs: None
+    baseline_utils.export_policy_as_jit = lambda *args, **kwargs: None
+    baseline_utils.task_registry = SimpleNamespace(source="baseline")
+    baseline_utils.Logger = object
+    sys.modules["isaacgym"] = baseline_isaacgym
+    sys.modules["legged_gym.envs"] = baseline_envs
+    sys.modules["legged_gym.utils"] = baseline_utils
+    sys.modules.pop("legged_gym.scripts.play", None)
+    package.envs = baseline_envs
+    if hasattr(package, "utils"):
+        delattr(package, "utils")
+
+    try:
+        isolated_module = _load_play_module()
+
+        assert isolated_module.__name__.startswith("_play_runtime_export_under_test_")
+        assert isolated_module.__name__ not in sys.modules
+        assert "legged_gym.scripts.play" not in sys.modules
+        assert sys.modules["isaacgym"] is baseline_isaacgym
+        assert sys.modules["legged_gym.envs"] is baseline_envs
+        assert sys.modules["legged_gym.utils"] is baseline_utils
+        assert package.envs is baseline_envs
+        assert not hasattr(package, "utils")
+
+        canonical_module = importlib.import_module("legged_gym.scripts.play")
+        assert canonical_module is not isolated_module
+        assert canonical_module.task_registry is baseline_utils.task_registry
+    finally:
+        for name, previous_module in previous_modules.items():
+            if previous_module is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous_module
+        for name, previous_attribute in previous_attributes.items():
+            if previous_attribute is missing:
+                if hasattr(package, name):
+                    delattr(package, name)
+            else:
+                setattr(package, name, previous_attribute)
+        if previous_play_attribute is missing:
+            if hasattr(scripts_package, "play"):
+                delattr(scripts_package, "play")
+        else:
+            scripts_package.play = previous_play_attribute
+        if previous_scripts_module is missing:
+            sys.modules.pop("legged_gym.scripts", None)
+        else:
+            sys.modules["legged_gym.scripts"] = previous_scripts_module
+        if previous_scripts_attribute is missing:
+            if hasattr(package, "scripts"):
+                delattr(package, "scripts")
+        else:
+            package.scripts = previous_scripts_attribute
+
+
 def test_play_runtime_export_parameter_is_opt_in_and_last():
     play_module = _load_play_module()
 
@@ -377,25 +503,7 @@ def test_play_runtime_export_captures_after_reset_and_records_after_each_step(
     events = []
     env = _configure_play_runtime(monkeypatch, play_module, events)
     output_dir = tmp_path / "runtime-state"
-
-    class TrackingExporter:
-        def __init__(self, actual_env, actual_output_dir, *, task):
-            events.append(("exporter_init", actual_env, actual_output_dir, task))
-
-        def __enter__(self):
-            events.append(("exporter_enter",))
-            return self
-
-        def capture_reset_snapshot(self):
-            events.append(("capture_reset_snapshot",))
-
-        def record_contact_step(self, step):
-            events.append(("record_contact_step", step))
-
-        def __exit__(self, exc_type, exc_value, traceback):
-            events.append(("exporter_exit", exc_type))
-
-    monkeypatch.setattr(play_module, "RuntimeStateExporter", TrackingExporter)
+    _install_tracking_exporter(monkeypatch, play_module, events)
 
     play_module.play(_play_args(runtime_export_dir=str(output_dir)))
 
@@ -427,12 +535,54 @@ def test_play_runtime_export_captures_after_reset_and_records_after_each_step(
     assert exporter_events[-1] == ("exporter_exit", None)
 
 
+def test_play_runtime_export_preserves_step_errors_while_closing_exporter(
+    tmp_path, monkeypatch
+):
+    play_module = _load_play_module()
+    events = []
+    env = _configure_play_runtime(monkeypatch, play_module, events)
+    _install_tracking_exporter(monkeypatch, play_module, events)
+
+    def fail_step(actions):
+        raise RuntimeError("step boom")
+
+    monkeypatch.setattr(env, "step", fail_step)
+
+    with pytest.raises(RuntimeError, match="^step boom$"):
+        play_module.play(_play_args(runtime_export_dir=str(tmp_path / "runtime-state")))
+
+    assert ("exporter_exit", RuntimeError) in events
+
+
 def test_play_runtime_export_disabled_uses_nullcontext_without_exporter_io(
     tmp_path, monkeypatch
 ):
     play_module = _load_play_module()
     events = []
-    _configure_play_runtime(monkeypatch, play_module, events)
+    env = _configure_play_runtime(monkeypatch, play_module, events)
+
+    class ForbiddenRuntimeTensor:
+        def detach(self):
+            pytest.fail("disabled runtime export detached a runtime tensor")
+
+        def cpu(self):
+            pytest.fail("disabled runtime export copied a runtime tensor to CPU")
+
+        def tolist(self):
+            pytest.fail("disabled runtime export converted a runtime tensor")
+
+    forbidden_tensor = ForbiddenRuntimeTensor()
+    for name in (
+        "root_states",
+        "dof_pos",
+        "dof_vel",
+        "rigid_body_states",
+        "contact_forces",
+        "contact_filt",
+        "reset_buf",
+        "feet_indices",
+    ):
+        setattr(env, name, forbidden_tensor)
 
     class TrackingNullContext:
         def __enter__(self):
@@ -451,6 +601,7 @@ def test_play_runtime_export_disabled_uses_nullcontext_without_exporter_io(
 
     monkeypatch.setattr(play_module, "nullcontext", tracking_nullcontext, raising=False)
     monkeypatch.setattr(play_module, "RuntimeStateExporter", reject_exporter_construction)
+    monkeypatch.chdir(tmp_path)
 
     play_module.play(_play_args(runtime_export_dir=None))
 
