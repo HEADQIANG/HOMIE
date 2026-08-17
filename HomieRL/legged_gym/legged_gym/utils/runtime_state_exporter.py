@@ -1,9 +1,16 @@
-"""Read ELF3 runtime state without importing Isaac Gym types."""
+"""Read and export ELF3 runtime state without importing Isaac Gym types."""
 
+import json
 import math
+import os
+import tempfile
+from pathlib import Path
 
 
 ENV_ID = 0
+SCHEMA_VERSION = 1
+SNAPSHOT_NAME = "runtime_snapshot.json"
+TRACE_NAME = "contact_trace.jsonl"
 
 
 def _finite_float(value, field_name):
@@ -203,3 +210,150 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
         "bodies": bodies,
         "feet_contact_filt": feet_contact_filt,
     }
+
+
+def _write_json_exclusive_atomic(path, payload):
+    """Publish JSON without replacing an existing target file."""
+    descriptor, temporary_path = tempfile.mkstemp(
+        prefix=".%s." % path.name,
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
+            json.dump(payload, temporary_file, sort_keys=True, indent=2, allow_nan=False)
+            temporary_file.write("\n")
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.link(temporary_path, path)
+    finally:
+        try:
+            os.unlink(temporary_path)
+        except FileNotFoundError:
+            pass
+
+
+class RuntimeStateExporter:
+    """Export one ELF3 reset snapshot and its sequential contact trace."""
+
+    def __init__(self, env, output_dir, *, task="elf3", contact_threshold_n=1.0):
+        if task != "elf3":
+            raise ValueError("task must be elf3")
+        threshold = _finite_float(contact_threshold_n, "contact_threshold_n")
+        if threshold <= 0.0:
+            raise ValueError("contact_threshold_n must be positive")
+        control_dt_s = _finite_float(env.dt, "dt")
+        if control_dt_s <= 0.0:
+            raise ValueError("dt must be positive")
+
+        self.env = env
+        self.task = task
+        self.contact_threshold_n = threshold
+        self.control_dt_s = control_dt_s
+        self.output_dir = Path(output_dir)
+        self.snapshot_path = self.output_dir / SNAPSHOT_NAME
+        self.trace_path = self.output_dir / TRACE_NAME
+        self._entered = False
+        self._captured = False
+        self._last_step = None
+        self._trace_file = None
+        self._trace_created = False
+        self._snapshot_published = False
+
+    def __enter__(self):
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        for path in (self.snapshot_path, self.trace_path):
+            if path.exists():
+                raise FileExistsError("output file already exists: %s" % path.name)
+        self._trace_file = self.trace_path.open("x", encoding="utf-8")
+        self._trace_created = True
+        self._entered = True
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+        return False
+
+    def _require_entered(self):
+        if not self._entered or self._trace_file is None or self._trace_file.closed:
+            raise RuntimeError("exporter must be used inside its context")
+
+    def _write_trace_record(self, record):
+        self._trace_file.write(
+            json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            + "\n"
+        )
+        self._trace_file.flush()
+
+    def _cleanup_capture_failure(self):
+        self.close()
+        if self._trace_created:
+            try:
+                self.trace_path.unlink()
+            except FileNotFoundError:
+                pass
+            self._trace_created = False
+        if self._snapshot_published:
+            try:
+                self.snapshot_path.unlink()
+            except FileNotFoundError:
+                pass
+            self._snapshot_published = False
+
+    def capture_reset_snapshot(self):
+        self._require_entered()
+        if self._captured:
+            raise RuntimeError("reset snapshot can only be captured once")
+
+        try:
+            rigid_body_properties, total_mass_kg = read_rigid_body_properties(self.env)
+            reset_state = read_reset_state(self.env)
+            first_contact = read_contact_state(
+                self.env,
+                step=0,
+                phase="post_reset",
+                contact_threshold_n=self.contact_threshold_n,
+            )
+            snapshot = {
+                "schema_version": SCHEMA_VERSION,
+                "task": self.task,
+                "env_id": ENV_ID,
+                "control_dt_s": self.control_dt_s,
+                "contact_threshold_n": self.contact_threshold_n,
+                "rigid_body_properties": rigid_body_properties,
+                "total_mass_kg": total_mass_kg,
+                "reset_state": reset_state,
+                "first_contact": first_contact,
+            }
+            _write_json_exclusive_atomic(self.snapshot_path, snapshot)
+            self._snapshot_published = True
+            self._write_trace_record(first_contact)
+        except Exception:
+            self._cleanup_capture_failure()
+            raise
+
+        self._captured = True
+        self._last_step = 0
+        return snapshot
+
+    def record_contact_step(self, step):
+        self._require_entered()
+        if not self._captured:
+            raise RuntimeError("capture_reset_snapshot must be called before recording")
+        expected_step = self._last_step + 1
+        if step != expected_step:
+            raise ValueError("expected step %d" % expected_step)
+        record = read_contact_state(
+            self.env,
+            step=step,
+            phase="policy_step",
+            contact_threshold_n=self.contact_threshold_n,
+        )
+        self._write_trace_record(record)
+        self._last_step = step
+        return record
+
+    def close(self):
+        if self._trace_file is not None and not self._trace_file.closed:
+            self._trace_file.close()
+        self._entered = False

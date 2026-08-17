@@ -1,3 +1,4 @@
+import json
 import math
 import importlib.util
 from pathlib import Path
@@ -13,6 +14,7 @@ ENV_ID = runtime_state_exporter.ENV_ID
 read_reset_state = runtime_state_exporter.read_reset_state
 read_rigid_body_properties = runtime_state_exporter.read_rigid_body_properties
 read_contact_state = runtime_state_exporter.read_contact_state
+RuntimeStateExporter = runtime_state_exporter.RuntimeStateExporter
 
 import torch
 
@@ -314,3 +316,105 @@ def test_rejects_invalid_contact_state_inputs(mutate, field_name):
 
     with pytest.raises(ValueError, match=field_name):
         read_contact_state(env, step=0, phase="post_reset")
+
+
+def test_exporter_writes_snapshot_first_contact_and_policy_steps(tmp_path):
+    env = FakeEnv()
+
+    with RuntimeStateExporter(env, tmp_path, task="elf3") as exporter:
+        snapshot = exporter.capture_reset_snapshot()
+        env.contact_forces[ENV_ID, 0] = torch.tensor([3.0, 4.0, 0.0])
+        policy_step = exporter.record_contact_step(1)
+
+        trace_lines = (tmp_path / "contact_trace.jsonl").read_text().splitlines()
+        assert len(trace_lines) == 2
+        assert [json.loads(line)["step"] for line in trace_lines] == [0, 1]
+
+    written_snapshot = json.loads((tmp_path / "runtime_snapshot.json").read_text())
+    trace = [json.loads(line) for line in (tmp_path / "contact_trace.jsonl").read_text().splitlines()]
+
+    assert written_snapshot == snapshot
+    assert snapshot["schema_version"] == 1
+    assert snapshot["task"] == "elf3"
+    assert snapshot["env_id"] == 0
+    assert snapshot["control_dt_s"] == 0.02
+    assert snapshot["contact_threshold_n"] == 1.0
+    assert snapshot["total_mass_kg"] == 5.5
+    assert trace[0] == snapshot["first_contact"]
+    assert [record["step"] for record in trace] == [0, 1]
+    assert trace[1] == policy_step
+    assert trace[1]["bodies"][0]["net_force_world_n"] == [3.0, 4.0, 0.0]
+    assert trace[1]["bodies"][0]["magnitude_n"] == 5.0
+
+
+@pytest.mark.parametrize("filename", ["runtime_snapshot.json", "contact_trace.jsonl"])
+def test_exporter_refuses_existing_output_files_without_modifying_them(tmp_path, filename):
+    existing = tmp_path / filename
+    existing.write_text("keep this exact content\n")
+
+    with pytest.raises(FileExistsError, match=filename):
+        with RuntimeStateExporter(FakeEnv(), tmp_path):
+            pass
+
+    assert existing.read_text() == "keep this exact content\n"
+
+
+def test_exporter_rejects_skipped_steps_and_closes_trace_when_context_exits_with_error(tmp_path):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with exporter:
+            exporter.capture_reset_snapshot()
+            with pytest.raises(ValueError, match="expected step 1"):
+                exporter.record_contact_step(2)
+            raise RuntimeError("boom")
+
+    assert exporter._trace_file.closed
+
+
+def test_exporter_cleans_up_when_atomic_snapshot_publish_fails(tmp_path, monkeypatch):
+    def fail_link(source, target):
+        raise OSError("link failure")
+
+    monkeypatch.setattr(runtime_state_exporter.os, "link", fail_link)
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with exporter:
+        with pytest.raises(OSError, match="link failure"):
+            exporter.capture_reset_snapshot()
+
+    assert not (tmp_path / "runtime_snapshot.json").exists()
+    assert not (tmp_path / "contact_trace.jsonl").exists()
+    assert not list(tmp_path.glob(".runtime_snapshot.json.*.tmp"))
+
+
+@pytest.mark.parametrize(
+    ("task", "dt", "threshold", "field_name"),
+    [
+        ("other", 0.02, 1.0, "task"),
+        ("elf3", 0.0, 1.0, "dt"),
+        ("elf3", math.inf, 1.0, "dt"),
+        ("elf3", 0.02, 0.0, "contact_threshold_n"),
+        ("elf3", 0.02, math.nan, "contact_threshold_n"),
+    ],
+)
+def test_exporter_validates_constructor_inputs(tmp_path, task, dt, threshold, field_name):
+    env = FakeEnv()
+    env.dt = dt
+
+    with pytest.raises(ValueError, match=field_name):
+        RuntimeStateExporter(env, tmp_path, task=task, contact_threshold_n=threshold)
+
+
+def test_exporter_rejects_lifecycle_misuse(tmp_path):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with pytest.raises(RuntimeError, match="context"):
+        exporter.capture_reset_snapshot()
+
+    with exporter:
+        with pytest.raises(RuntimeError, match="capture"):
+            exporter.record_contact_step(1)
+        exporter.capture_reset_snapshot()
+        with pytest.raises(RuntimeError, match="once"):
+            exporter.capture_reset_snapshot()
