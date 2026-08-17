@@ -29,6 +29,7 @@
 # Copyright (c) 2021 ETH Zurich, Nikita Rudin
 
 from legged_gym import LEGGED_GYM_ROOT_DIR
+from contextlib import nullcontext
 import os
 
 import onnxruntime as ort
@@ -47,6 +48,7 @@ from legged_gym.utils.height_trajectory import (
     validate_height_trajectory,
 )
 from legged_gym.utils.inference_mode import CROUCH, resolve_play_command
+from legged_gym.utils.runtime_state_exporter import RuntimeStateExporter
 
 import numpy as np
 import torch
@@ -105,6 +107,12 @@ PLAY_CUSTOM_PARAMETERS = [
         "default": False,
         "help": "Hold waist and arm joints at their configured default positions.",
     },
+    {
+        "name": "--runtime_export_dir",
+        "type": str,
+        "default": None,
+        "help": "Export env 0 runtime physics, reset state, and contact trace.",
+    },
 ]
 
 
@@ -124,6 +132,9 @@ def load_onnx_policy():
     return run_inference
 
 def play(args):
+
+    if args.runtime_export_dir is not None and args.task != "elf3":
+        raise ValueError("runtime state export only supports --task elf3")
 
     env_cfg, train_cfg = task_registry.get_cfgs(name=args.task)
     stage = configure_inference_stage(
@@ -209,34 +220,44 @@ def play(args):
     camera_vel = np.array([1., 1., 0.])
     camera_direction = np.array(env_cfg.viewer.lookat) - np.array(env_cfg.viewer.pos)
     obs, _ = env.reset()
-    for step in range(10*int(env.max_episode_length)):
-        command_height = height_start
-        if play_command["mode"] == CROUCH:
-            command_height = height_at_time(
-                elapsed_s=step * env.dt,
-                height_start=height_start,
-                height_min=height_min,
-                initial_hold_s=args.height_initial_hold_s,
-                down_s=args.height_down_s,
-                low_hold_s=args.height_low_hold_s,
-                up_s=args.height_up_s,
+    export_context = (
+        RuntimeStateExporter(env, args.runtime_export_dir, task=args.task)
+        if args.runtime_export_dir is not None
+        else nullcontext()
+    )
+    with export_context as runtime_exporter:
+        if runtime_exporter is not None:
+            runtime_exporter.capture_reset_snapshot()
+        for step in range(10*int(env.max_episode_length)):
+            command_height = height_start
+            if play_command["mode"] == CROUCH:
+                command_height = height_at_time(
+                    elapsed_s=step * env.dt,
+                    height_start=height_start,
+                    height_min=height_min,
+                    initial_hold_s=args.height_initial_hold_s,
+                    down_s=args.height_down_s,
+                    low_hold_s=args.height_low_hold_s,
+                    up_s=args.height_up_s,
+                )
+            set_policy_commands(
+                commands=env.commands,
+                actor_obs=obs,
+                actor_proprioceptive_obs_length=env.actor_proprioceptive_obs_length,
+                one_step_obs=env.num_one_step_obs,
+                command_scale=env.commands_scale,
+                x_vel=play_command["x_vel"],
+                y_vel=play_command["y_vel"],
+                yaw_vel=play_command["yaw_vel"],
+                height=command_height,
             )
-        set_policy_commands(
-            commands=env.commands,
-            actor_obs=obs,
-            actor_proprioceptive_obs_length=env.actor_proprioceptive_obs_length,
-            one_step_obs=env.num_one_step_obs,
-            command_scale=env.commands_scale,
-            x_vel=play_command["x_vel"],
-            y_vel=play_command["y_vel"],
-            yaw_vel=play_command["yaw_vel"],
-            height=command_height,
-        )
-        actions = policy(obs.detach())
-        obs, _, _, _, _, _, _ = env.step(actions.detach())
-        if MOVE_CAMERA:
-            camera_position += camera_vel * env.dt
-            env.set_camera(camera_position, camera_position + camera_direction)
+            actions = policy(obs.detach())
+            obs, _, _, _, _, _, _ = env.step(actions.detach())
+            if runtime_exporter is not None:
+                runtime_exporter.record_contact_step(step + 1)
+            if MOVE_CAMERA:
+                camera_position += camera_vel * env.dt
+                env.set_camera(camera_position, camera_position + camera_direction)
 
 if __name__ == '__main__':
     EXPORT_POLICY = True

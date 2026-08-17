@@ -1,9 +1,13 @@
+import importlib
 import json
 import math
 import importlib.util
 import os
 import fcntl
+import sys
+import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -188,6 +192,272 @@ class FakeEnv:
         self.contact_filt = torch.tensor([[True, False], [False, False]])
         self.reset_buf = torch.tensor([0, 1])
         self.dt = 0.02
+
+
+class PlayFakeEnv:
+    def __init__(self, events):
+        self.events = events
+        self.commands = torch.zeros(1, 5)
+        self.action_curriculum_ratio = 1.0
+        self.device = "cpu"
+        self.max_episode_length = 1
+        self.dt = 0.02
+        self.actor_proprioceptive_obs_length = 8
+        self.num_one_step_obs = 8
+        self.commands_scale = torch.ones(3)
+        self._step = 0
+
+    def reset(self):
+        self.events.append(("reset",))
+        return torch.zeros(1, 8), None
+
+    def step(self, actions):
+        self._step += 1
+        self.events.append(("step", self._step))
+        return torch.zeros(1, 8), None, None, None, None, None, None
+
+
+_PLAY_MODULE = None
+
+
+def _load_play_module():
+    global _PLAY_MODULE
+    if _PLAY_MODULE is not None:
+        return _PLAY_MODULE
+
+    package = importlib.import_module("legged_gym")
+    package_path = Path(package.__file__).resolve().parent
+    dependency_names = ("isaacgym", "legged_gym.envs", "legged_gym.utils")
+    previous_modules = {name: sys.modules.get(name) for name in dependency_names}
+
+    isaacgym_stub = types.ModuleType("isaacgym")
+    envs_stub = types.ModuleType("legged_gym.envs")
+    utils_stub = types.ModuleType("legged_gym.utils")
+    utils_stub.__path__ = [str(package_path / "utils")]
+    utils_stub.get_args = lambda **kwargs: None
+    utils_stub.export_policy_as_jit = lambda *args, **kwargs: None
+    utils_stub.task_registry = SimpleNamespace()
+    utils_stub.Logger = object
+    sys.modules["isaacgym"] = isaacgym_stub
+    sys.modules["legged_gym.envs"] = envs_stub
+    sys.modules["legged_gym.utils"] = utils_stub
+    try:
+        module = importlib.import_module("legged_gym.scripts.play")
+    finally:
+        for name, previous_module in previous_modules.items():
+            if previous_module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous_module
+
+    expected_path = Path(__file__).resolve().parents[1] / "legged_gym" / "scripts" / "play.py"
+    assert Path(module.__file__).resolve() == expected_path
+    _PLAY_MODULE = module
+    return _PLAY_MODULE
+
+
+def _play_args(*, runtime_export_dir=None, task="elf3"):
+    return SimpleNamespace(
+        task=task,
+        runtime_export_dir=runtime_export_dir,
+        command_stage="H0",
+        play_mode="walk",
+        height_trajectory=False,
+        x_vel=0.0,
+        y_vel=0.0,
+        yaw_vel=0.0,
+        height_start=None,
+        height_min=None,
+        height_initial_hold_s=1.0,
+        height_down_s=3.0,
+        height_low_hold_s=1.0,
+        height_up_s=3.0,
+        freeze_upper_body=False,
+    )
+
+
+def _configure_play_runtime(monkeypatch, play_module, events):
+    env_cfg = SimpleNamespace(
+        commands=SimpleNamespace(ranges=SimpleNamespace(height=[-0.5, 0.0])),
+        rewards=SimpleNamespace(base_height_target=1.0),
+        env=SimpleNamespace(num_envs=1),
+        terrain=SimpleNamespace(),
+        noise=SimpleNamespace(),
+        domain_rand=SimpleNamespace(),
+        asset=SimpleNamespace(),
+        viewer=SimpleNamespace(pos=[1.0, 2.0, 3.0], lookat=[0.0, 0.0, 0.0]),
+    )
+    train_cfg = SimpleNamespace(
+        runner=SimpleNamespace(resume=False, experiment_name="test")
+    )
+    env = PlayFakeEnv(events)
+
+    class FakeRunner:
+        def get_inference_policy(self, device):
+            def policy(obs):
+                events.append(("policy",))
+                return torch.zeros(1, 1)
+
+            return policy
+
+    class FakeTaskRegistry:
+        def get_cfgs(self, name):
+            events.append(("get_cfgs", name))
+            return env_cfg, train_cfg
+
+        def make_env(self, name, args, env_cfg):
+            events.append(("make_env", name))
+            return env, None
+
+        def make_alg_runner(self, env, name, args, train_cfg):
+            events.append(("make_alg_runner", name))
+            return FakeRunner(), train_cfg
+
+    monkeypatch.setattr(play_module, "task_registry", FakeTaskRegistry())
+    monkeypatch.setattr(
+        play_module,
+        "configure_inference_stage",
+        lambda **kwargs: {"name": "H0"},
+    )
+    monkeypatch.setattr(
+        play_module,
+        "resolve_play_command",
+        lambda **kwargs: {"mode": "walk", "x_vel": 0.0, "y_vel": 0.0, "yaw_vel": 0.0},
+    )
+    monkeypatch.setattr(play_module, "training_height_bounds", lambda **kwargs: (0.5, 1.0))
+    monkeypatch.setattr(play_module, "resolve_inference_height_start", lambda **kwargs: 1.0)
+    monkeypatch.setattr(play_module, "validate_height_trajectory", lambda **kwargs: None)
+    monkeypatch.setattr(
+        play_module,
+        "set_policy_commands",
+        lambda **kwargs: events.append(("set_policy_commands",)),
+    )
+    monkeypatch.setattr(play_module, "EXPORT_POLICY", False, raising=False)
+    monkeypatch.setattr(play_module, "MOVE_CAMERA", False, raising=False)
+    return env
+
+
+def test_play_runtime_export_parameter_is_opt_in_and_last():
+    play_module = _load_play_module()
+
+    parameter = play_module.PLAY_CUSTOM_PARAMETERS[-1]
+
+    assert parameter == {
+        "name": "--runtime_export_dir",
+        "type": str,
+        "default": None,
+        "help": "Export env 0 runtime physics, reset state, and contact trace.",
+    }
+
+
+def test_play_runtime_export_rejects_non_elf3_before_config_side_effects(monkeypatch):
+    play_module = _load_play_module()
+    calls = []
+
+    class RejectingRegistry:
+        def get_cfgs(self, name):
+            calls.append(("get_cfgs", name))
+            pytest.fail("play read task config before rejecting runtime export")
+
+    monkeypatch.setattr(play_module, "task_registry", RejectingRegistry())
+
+    with pytest.raises(
+        ValueError,
+        match="^runtime state export only supports --task elf3$",
+    ):
+        play_module.play(_play_args(runtime_export_dir="unused", task="g1"))
+
+    assert calls == []
+
+
+def test_play_runtime_export_captures_after_reset_and_records_after_each_step(
+    tmp_path, monkeypatch
+):
+    play_module = _load_play_module()
+    events = []
+    env = _configure_play_runtime(monkeypatch, play_module, events)
+    output_dir = tmp_path / "runtime-state"
+
+    class TrackingExporter:
+        def __init__(self, actual_env, actual_output_dir, *, task):
+            events.append(("exporter_init", actual_env, actual_output_dir, task))
+
+        def __enter__(self):
+            events.append(("exporter_enter",))
+            return self
+
+        def capture_reset_snapshot(self):
+            events.append(("capture_reset_snapshot",))
+
+        def record_contact_step(self, step):
+            events.append(("record_contact_step", step))
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            events.append(("exporter_exit", exc_type))
+
+    monkeypatch.setattr(play_module, "RuntimeStateExporter", TrackingExporter)
+
+    play_module.play(_play_args(runtime_export_dir=str(output_dir)))
+
+    exporter_events = [
+        event
+        for event in events
+        if event[0]
+        in {
+            "reset",
+            "exporter_init",
+            "exporter_enter",
+            "capture_reset_snapshot",
+            "step",
+            "record_contact_step",
+            "exporter_exit",
+        }
+    ]
+    assert exporter_events[:4] == [
+        ("reset",),
+        ("exporter_init", env, str(output_dir), "elf3"),
+        ("exporter_enter",),
+        ("capture_reset_snapshot",),
+    ]
+    assert exporter_events[4:-1] == [
+        event
+        for step in range(1, 11)
+        for event in (("step", step), ("record_contact_step", step))
+    ]
+    assert exporter_events[-1] == ("exporter_exit", None)
+
+
+def test_play_runtime_export_disabled_uses_nullcontext_without_exporter_io(
+    tmp_path, monkeypatch
+):
+    play_module = _load_play_module()
+    events = []
+    _configure_play_runtime(monkeypatch, play_module, events)
+
+    class TrackingNullContext:
+        def __enter__(self):
+            events.append(("nullcontext_enter",))
+            return None
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            events.append(("nullcontext_exit", exc_type))
+
+    def tracking_nullcontext():
+        events.append(("nullcontext",))
+        return TrackingNullContext()
+
+    def reject_exporter_construction(*args, **kwargs):
+        pytest.fail("disabled runtime export constructed RuntimeStateExporter")
+
+    monkeypatch.setattr(play_module, "nullcontext", tracking_nullcontext, raising=False)
+    monkeypatch.setattr(play_module, "RuntimeStateExporter", reject_exporter_construction)
+
+    play_module.play(_play_args(runtime_export_dir=None))
+
+    assert ("nullcontext",) in events
+    assert ("nullcontext_enter",) in events
+    assert ("nullcontext_exit", None) in events
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_reads_env_zero_runtime_properties_and_reset_state():
