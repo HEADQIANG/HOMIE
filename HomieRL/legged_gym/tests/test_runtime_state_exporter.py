@@ -299,8 +299,13 @@ def test_contact_record_uses_policy_step_time_and_actual_reset_buffer():
     [
         (lambda env: setattr(env, "contact_forces", torch.zeros(2, 3, 3)), "contact_forces"),
         (lambda env: setattr(env, "feet_indices", torch.tensor([0, 0])), "feet_indices"),
+        (lambda env: setattr(env, "feet_indices", torch.tensor([True, False])), "feet_indices"),
+        (lambda env: setattr(env, "feet_indices", torch.tensor([1.0, 0.0])), "feet_indices"),
+        (lambda env: setattr(env, "feet_indices", torch.tensor(0)), "feet_indices"),
         (lambda env: env.contact_forces.__setitem__((0, 0, 0), math.inf), "contact_forces"),
         (lambda env: setattr(env, "contact_filt", torch.tensor([[math.nan, 0.0], [0.0, 0.0]])), "contact_filt"),
+        (lambda env: setattr(env, "contact_filt", torch.tensor([[0.5, 0.0], [0.0, 0.0]])), "contact_filt"),
+        (lambda env: env.reset_buf.__setitem__(ENV_ID, -1), "reset_buf"),
     ],
 )
 def test_rejects_invalid_contact_state_inputs(mutate, field_name):

@@ -43,6 +43,15 @@ def _nonnegative_int(value, field_name):
     return value
 
 
+def _strict_bool(value, field_name):
+    if isinstance(value, bool):
+        return value
+    numeric_value = _finite_float(value, field_name)
+    if numeric_value not in (0.0, 1.0):
+        raise ValueError("%s must contain boolean or 0/1 values" % field_name)
+    return bool(numeric_value)
+
+
 def _state_fields(values, field_name):
     values = _vector(values, field_name, 13)
     return {
@@ -136,8 +145,12 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
 
     num_envs = int(env.num_envs)
     num_bodies = len(env.body_names)
+    feet_indices_shape = tuple(env.feet_indices.shape)
+    if len(feet_indices_shape) != 1:
+        raise ValueError("feet_indices must be one-dimensional")
+    num_feet = feet_indices_shape[0]
     _shape(env.contact_forces, "contact_forces", (num_envs, num_bodies, 3))
-    _shape(env.contact_filt, "contact_filt", (num_envs, len(env.feet_indices)))
+    _shape(env.contact_filt, "contact_filt", (num_envs, num_feet))
     _shape(env.reset_buf, "reset_buf", (num_envs,))
 
     force_tensor = env.contact_forces[ENV_ID].detach()
@@ -153,17 +166,16 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
 
     validated_indices = []
     for index in foot_indices:
-        index_value = _finite_float(index, "feet_indices")
-        if index_value != int(index_value):
+        if isinstance(index, bool) or not isinstance(index, int):
             raise ValueError("feet_indices must contain integer body indices")
-        index_value = int(index_value)
+        index_value = index
         if index_value < 0 or index_value >= num_bodies:
             raise ValueError("feet_indices must refer to body indices")
         if index_value in validated_indices:
             raise ValueError("feet_indices must be unique")
         validated_indices.append(index_value)
     validated_foot_filter_values = [
-        bool(_finite_float(value, "contact_filt")) for value in foot_filter_values
+        _strict_bool(value, "contact_filt") for value in foot_filter_values
     ]
 
     bodies = []
@@ -177,7 +189,7 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
             }
         )
 
-    reset_occurred = bool(_finite_float(reset_value, "reset_buf"))
+    reset_occurred = _strict_bool(reset_value, "reset_buf")
     time_s = _finite_float(step * dt, "time_s")
     feet_contact_filt = {
         env.body_names[body_index]: validated_foot_filter_values[index]
