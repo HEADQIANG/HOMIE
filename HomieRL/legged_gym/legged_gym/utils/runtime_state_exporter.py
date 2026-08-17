@@ -37,6 +37,12 @@ def _shape(tensor, field_name, expected):
         raise ValueError("%s must have shape %s, got %s" % (field_name, expected, shape))
 
 
+def _nonnegative_int(value, field_name):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("%s must be a non-negative integer" % field_name)
+    return value
+
+
 def _state_fields(values, field_name):
     values = _vector(values, field_name, 13)
     return {
@@ -113,4 +119,75 @@ def read_reset_state(env):
         "base": _state_fields(root_state, "root_states"),
         "dofs": dofs,
         "rigid_bodies": rigid_bodies,
+    }
+
+
+def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
+    """Return one env 0 contact record for a post-reset or policy step."""
+    step = _nonnegative_int(step, "step")
+    if phase not in ("post_reset", "policy_step"):
+        raise ValueError("phase must be post_reset or policy_step")
+    threshold = _finite_float(contact_threshold_n, "contact_threshold_n")
+    if threshold <= 0.0:
+        raise ValueError("contact_threshold_n must be positive")
+    dt = _finite_float(env.dt, "dt")
+    if dt <= 0.0:
+        raise ValueError("dt must be positive")
+
+    num_envs = int(env.num_envs)
+    num_bodies = len(env.body_names)
+    _shape(env.contact_forces, "contact_forces", (num_envs, num_bodies, 3))
+    _shape(env.contact_filt, "contact_filt", (num_envs, len(env.feet_indices)))
+    _shape(env.reset_buf, "reset_buf", (num_envs,))
+
+    force_tensor = env.contact_forces[ENV_ID].detach()
+    magnitude_tensor = force_tensor.norm(dim=-1)
+    contact_tensor = magnitude_tensor > threshold
+
+    force_values = force_tensor.cpu().tolist()
+    magnitude_values = magnitude_tensor.detach().cpu().tolist()
+    contact_values = contact_tensor.detach().cpu().tolist()
+    foot_filter_values = env.contact_filt[ENV_ID].detach().cpu().tolist()
+    reset_value = env.reset_buf[ENV_ID].detach().cpu().tolist()
+    foot_indices = env.feet_indices.detach().cpu().tolist()
+
+    validated_indices = []
+    for index in foot_indices:
+        index_value = _finite_float(index, "feet_indices")
+        if index_value != int(index_value):
+            raise ValueError("feet_indices must contain integer body indices")
+        index_value = int(index_value)
+        if index_value < 0 or index_value >= num_bodies:
+            raise ValueError("feet_indices must refer to body indices")
+        if index_value in validated_indices:
+            raise ValueError("feet_indices must be unique")
+        validated_indices.append(index_value)
+    validated_foot_filter_values = [
+        bool(_finite_float(value, "contact_filt")) for value in foot_filter_values
+    ]
+
+    bodies = []
+    for index, name in enumerate(env.body_names):
+        bodies.append(
+            {
+                "name": name,
+                "net_force_world_n": _vector(force_values[index], "contact_forces", 3),
+                "magnitude_n": _finite_float(magnitude_values[index], "contact_forces"),
+                "in_contact": bool(contact_values[index]),
+            }
+        )
+
+    reset_occurred = bool(_finite_float(reset_value, "reset_buf"))
+    time_s = _finite_float(step * dt, "time_s")
+    feet_contact_filt = {
+        env.body_names[body_index]: validated_foot_filter_values[index]
+        for index, body_index in enumerate(validated_indices)
+    }
+    return {
+        "step": step,
+        "time_s": time_s,
+        "phase": phase,
+        "reset_occurred": reset_occurred,
+        "bodies": bodies,
+        "feet_contact_filt": feet_contact_filt,
     }

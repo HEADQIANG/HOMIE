@@ -12,6 +12,7 @@ MODULE_SPEC.loader.exec_module(runtime_state_exporter)
 ENV_ID = runtime_state_exporter.ENV_ID
 read_reset_state = runtime_state_exporter.read_reset_state
 read_rigid_body_properties = runtime_state_exporter.read_rigid_body_properties
+read_contact_state = runtime_state_exporter.read_contact_state
 
 import torch
 
@@ -129,6 +130,17 @@ class FakeEnv:
             ],
             dtype=torch.float64,
         )
+        self.contact_forces = torch.tensor(
+            [
+                [[0.6, 0.8, 0.0], [0.0, 0.0, 2.0]],
+                [[100.0, 200.0, 300.0], [400.0, 500.0, 600.0]],
+            ],
+            dtype=torch.float32,
+        )
+        self.feet_indices = torch.tensor([1, 0])
+        self.contact_filt = torch.tensor([[True, False], [False, False]])
+        self.reset_buf = torch.tensor([0, 1])
+        self.dt = 0.02
 
 
 def test_reads_env_zero_runtime_properties_and_reset_state():
@@ -238,3 +250,62 @@ def test_rejects_invalid_runtime_state_inputs(mutate, field_name):
             read_rigid_body_properties(env)
         else:
             read_reset_state(env)
+
+
+def test_contact_record_uses_all_bodies_strict_threshold_and_named_foot_filter():
+    env = FakeEnv()
+
+    contact_state = read_contact_state(
+        env, step=0, phase="post_reset", contact_threshold_n=1.0
+    )
+
+    assert contact_state == {
+        "step": 0,
+        "time_s": 0.0,
+        "phase": "post_reset",
+        "reset_occurred": False,
+        "bodies": [
+            {
+                "name": "base",
+                "net_force_world_n": [0.6000000238418579, 0.800000011920929, 0.0],
+                "magnitude_n": 1.0,
+                "in_contact": False,
+            },
+            {
+                "name": "foot",
+                "net_force_world_n": [0.0, 0.0, 2.0],
+                "magnitude_n": 2.0,
+                "in_contact": True,
+            },
+        ],
+        "feet_contact_filt": {"foot": True, "base": False},
+    }
+
+
+def test_contact_record_uses_policy_step_time_and_actual_reset_buffer():
+    env = FakeEnv()
+    env.reset_buf[ENV_ID] = 1
+
+    contact_state = read_contact_state(env, step=3, phase="policy_step")
+
+    assert contact_state["step"] == 3
+    assert contact_state["time_s"] == 0.06
+    assert contact_state["phase"] == "policy_step"
+    assert contact_state["reset_occurred"] is True
+
+
+@pytest.mark.parametrize(
+    ("mutate", "field_name"),
+    [
+        (lambda env: setattr(env, "contact_forces", torch.zeros(2, 3, 3)), "contact_forces"),
+        (lambda env: setattr(env, "feet_indices", torch.tensor([0, 0])), "feet_indices"),
+        (lambda env: env.contact_forces.__setitem__((0, 0, 0), math.inf), "contact_forces"),
+        (lambda env: setattr(env, "contact_filt", torch.tensor([[math.nan, 0.0], [0.0, 0.0]])), "contact_filt"),
+    ],
+)
+def test_rejects_invalid_contact_state_inputs(mutate, field_name):
+    env = FakeEnv()
+    mutate(env)
+
+    with pytest.raises(ValueError, match=field_name):
+        read_contact_state(env, step=0, phase="post_reset")
