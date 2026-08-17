@@ -1,5 +1,6 @@
 import importlib
 import itertools
+import inspect
 import json
 import math
 import importlib.util
@@ -12,7 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / "legged_gym" / "utils" / "runtime_state_exporter.py"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_DIR = PROJECT_ROOT / "legged_gym"
+PLAY_MODULE_PATH = PACKAGE_DIR / "scripts" / "play.py"
+MODULE_PATH = PACKAGE_DIR / "utils" / "runtime_state_exporter.py"
 MODULE_SPEC = importlib.util.spec_from_file_location("runtime_state_exporter", MODULE_PATH)
 runtime_state_exporter = importlib.util.module_from_spec(MODULE_SPEC)
 MODULE_SPEC.loader.exec_module(runtime_state_exporter)
@@ -222,44 +226,80 @@ _PLAY_MODULE_SEQUENCE = itertools.count()
 
 
 def _load_play_module():
-    package = importlib.import_module("legged_gym")
-    package_path = Path(package.__file__).resolve().parent
-    module_path = package_path / "scripts" / "play.py"
     dependency_names = (
         "isaacgym",
+        "legged_gym",
         "legged_gym.envs",
         "legged_gym.utils",
         "legged_gym.utils.command_curriculum",
         "legged_gym.utils.height_trajectory",
         "legged_gym.utils.inference_mode",
         "legged_gym.utils.runtime_state_exporter",
+        "legged_gym.scripts",
+        "legged_gym.scripts.play",
     )
     missing = object()
     previous_modules = {
         name: sys.modules.get(name, missing) for name in dependency_names
     }
-    previous_attributes = {
-        name: getattr(package, name, missing) for name in ("envs", "utils")
-    }
+    parent_states = []
+    for module_name, attribute_names in (
+        ("legged_gym", ("envs", "utils", "scripts")),
+        (
+            "legged_gym.utils",
+            (
+                "command_curriculum",
+                "height_trajectory",
+                "inference_mode",
+                "runtime_state_exporter",
+            ),
+        ),
+        ("legged_gym.scripts", ("play",)),
+    ):
+        parent = previous_modules.get(module_name, missing)
+        if isinstance(parent, types.ModuleType):
+            parent_states.append(
+                (
+                    parent,
+                    {
+                        name: getattr(parent, name, missing)
+                        for name in attribute_names
+                    },
+                )
+            )
 
     isaacgym_stub = types.ModuleType("isaacgym")
     envs_stub = types.ModuleType("legged_gym.envs")
+    envs_stub.__path__ = [str(PACKAGE_DIR / "envs")]
     utils_stub = types.ModuleType("legged_gym.utils")
-    utils_stub.__path__ = [str(package_path / "utils")]
+    utils_stub.__path__ = [str(PACKAGE_DIR / "utils")]
     utils_stub.get_args = lambda **kwargs: None
     utils_stub.export_policy_as_jit = lambda *args, **kwargs: None
     utils_stub.task_registry = SimpleNamespace()
     utils_stub.Logger = object
-    sys.modules["isaacgym"] = isaacgym_stub
-    sys.modules["legged_gym.envs"] = envs_stub
-    sys.modules["legged_gym.utils"] = utils_stub
-    package.envs = envs_stub
-    package.utils = utils_stub
     try:
+        for name in dependency_names:
+            sys.modules.pop(name, None)
+
+        package_spec = importlib.util.spec_from_file_location(
+            "legged_gym",
+            PACKAGE_DIR / "__init__.py",
+            submodule_search_locations=[str(PACKAGE_DIR)],
+        )
+        package = importlib.util.module_from_spec(package_spec)
+        sys.modules["legged_gym"] = package
+        package_spec.loader.exec_module(package)
+
+        sys.modules["isaacgym"] = isaacgym_stub
+        sys.modules["legged_gym.envs"] = envs_stub
+        sys.modules["legged_gym.utils"] = utils_stub
+        package.envs = envs_stub
+        package.utils = utils_stub
+
         module_name = "_play_runtime_export_under_test_%d" % next(
             _PLAY_MODULE_SEQUENCE
         )
-        spec = importlib.util.spec_from_file_location(module_name, module_path)
+        spec = importlib.util.spec_from_file_location(module_name, PLAY_MODULE_PATH)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     finally:
@@ -268,14 +308,15 @@ def _load_play_module():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = previous_module
-        for name, previous_attribute in previous_attributes.items():
-            if previous_attribute is missing:
-                if hasattr(package, name):
-                    delattr(package, name)
-            else:
-                setattr(package, name, previous_attribute)
+        for parent, previous_attributes in parent_states:
+            for name, previous_attribute in previous_attributes.items():
+                if previous_attribute is missing:
+                    if hasattr(parent, name):
+                        delattr(parent, name)
+                else:
+                    setattr(parent, name, previous_attribute)
 
-    assert Path(module.__file__).resolve() == module_path
+    assert Path(module.__file__).resolve() == PLAY_MODULE_PATH
     return module
 
 
@@ -412,9 +453,42 @@ def test_play_runtime_export_loader_restores_package_import_state():
     baseline_utils.export_policy_as_jit = lambda *args, **kwargs: None
     baseline_utils.task_registry = SimpleNamespace(source="baseline")
     baseline_utils.Logger = object
+
+    baseline_command_curriculum = types.ModuleType(
+        "legged_gym.utils.command_curriculum"
+    )
+    baseline_command_curriculum.configure_inference_stage = lambda **kwargs: None
+    baseline_command_curriculum.resolve_inference_height_start = (
+        lambda **kwargs: None
+    )
+    baseline_height_trajectory = types.ModuleType(
+        "legged_gym.utils.height_trajectory"
+    )
+    baseline_height_trajectory.height_at_time = lambda **kwargs: None
+    baseline_height_trajectory.set_policy_commands = lambda **kwargs: None
+    baseline_height_trajectory.training_height_bounds = lambda **kwargs: None
+    baseline_height_trajectory.validate_height_trajectory = lambda **kwargs: None
+    baseline_inference_mode = types.ModuleType("legged_gym.utils.inference_mode")
+    baseline_inference_mode.CROUCH = "baseline-crouch"
+    baseline_inference_mode.resolve_play_command = lambda **kwargs: None
+    baseline_runtime_exporter = types.ModuleType(
+        "legged_gym.utils.runtime_state_exporter"
+    )
+    baseline_runtime_exporter.RuntimeStateExporter = type(
+        "BaselineRuntimeStateExporter", (), {}
+    )
+    baseline_submodules = {
+        "legged_gym.utils.command_curriculum": baseline_command_curriculum,
+        "legged_gym.utils.height_trajectory": baseline_height_trajectory,
+        "legged_gym.utils.inference_mode": baseline_inference_mode,
+        "legged_gym.utils.runtime_state_exporter": baseline_runtime_exporter,
+    }
     sys.modules["isaacgym"] = baseline_isaacgym
     sys.modules["legged_gym.envs"] = baseline_envs
     sys.modules["legged_gym.utils"] = baseline_utils
+    for name, baseline_submodule in baseline_submodules.items():
+        sys.modules[name] = baseline_submodule
+        setattr(baseline_utils, name.rsplit(".", 1)[1], baseline_submodule)
     sys.modules.pop("legged_gym.scripts.play", None)
     package.envs = baseline_envs
     if hasattr(package, "utils"):
@@ -426,11 +500,20 @@ def test_play_runtime_export_loader_restores_package_import_state():
         assert isolated_module.__name__.startswith("_play_runtime_export_under_test_")
         assert isolated_module.__name__ not in sys.modules
         assert "legged_gym.scripts.play" not in sys.modules
+        assert sys.modules["legged_gym"] is package
         assert sys.modules["isaacgym"] is baseline_isaacgym
         assert sys.modules["legged_gym.envs"] is baseline_envs
         assert sys.modules["legged_gym.utils"] is baseline_utils
+        for name, baseline_submodule in baseline_submodules.items():
+            short_name = name.rsplit(".", 1)[1]
+            assert sys.modules[name] is baseline_submodule
+            assert getattr(baseline_utils, short_name) is baseline_submodule
         assert package.envs is baseline_envs
         assert not hasattr(package, "utils")
+        assert (
+            isolated_module.RuntimeStateExporter
+            is not baseline_runtime_exporter.RuntimeStateExporter
+        )
 
         canonical_module = importlib.import_module("legged_gym.scripts.play")
         assert canonical_module is not isolated_module
@@ -461,6 +544,15 @@ def test_play_runtime_export_loader_restores_package_import_state():
                 delattr(package, "scripts")
         else:
             package.scripts = previous_scripts_attribute
+
+
+def test_play_runtime_export_loader_uses_current_checkout():
+    play_module = _load_play_module()
+
+    assert Path(play_module.__file__).resolve() == PLAY_MODULE_PATH
+    assert play_module.LEGGED_GYM_ROOT_DIR == str(PROJECT_ROOT)
+    exporter_source = inspect.getsourcefile(play_module.RuntimeStateExporter.__init__)
+    assert Path(exporter_source).resolve() == MODULE_PATH
 
 
 def test_play_runtime_export_parameter_is_opt_in_and_last():
