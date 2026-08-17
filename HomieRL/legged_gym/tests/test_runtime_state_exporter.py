@@ -1,6 +1,7 @@
 import json
 import math
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -357,6 +358,22 @@ def test_exporter_refuses_existing_output_files_without_modifying_them(tmp_path,
             pass
 
     assert existing.read_text() == "keep this exact content\n"
+
+
+@pytest.mark.parametrize("filename", ["runtime_snapshot.json", "contact_trace.jsonl"])
+def test_exporter_refuses_dangling_output_symlinks(tmp_path, filename):
+    output_path = tmp_path / filename
+    os.symlink(tmp_path / "missing-target", output_path)
+    other_filename = (
+        "contact_trace.jsonl" if filename == "runtime_snapshot.json" else "runtime_snapshot.json"
+    )
+
+    with pytest.raises(FileExistsError, match=filename):
+        with RuntimeStateExporter(FakeEnv(), tmp_path):
+            pass
+
+    assert os.path.lexists(output_path)
+    assert not (tmp_path / other_filename).exists()
 
 
 def test_exporter_rejects_skipped_steps_and_closes_trace_when_context_exits_with_error(tmp_path):

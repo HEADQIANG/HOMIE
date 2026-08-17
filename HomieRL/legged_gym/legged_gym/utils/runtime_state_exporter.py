@@ -263,7 +263,7 @@ class RuntimeStateExporter:
     def __enter__(self):
         self.output_dir.mkdir(parents=True, exist_ok=True)
         for path in (self.snapshot_path, self.trace_path):
-            if path.exists():
+            if os.path.lexists(path):
                 raise FileExistsError("output file already exists: %s" % path.name)
         self._trace_file = self.trace_path.open("x", encoding="utf-8")
         self._trace_created = True
