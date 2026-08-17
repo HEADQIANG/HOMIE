@@ -82,6 +82,49 @@ class TrackedTensor:
         return TrackedTensorSlice(self.tensor[index], self.name, self.events)
 
 
+class FaultyTraceFile:
+    def __init__(self, trace_file, failure):
+        self._trace_file = trace_file
+        self.failure = failure
+        self._failed_once = False
+
+    @property
+    def closed(self):
+        return self._trace_file.closed
+
+    def fileno(self):
+        return self._trace_file.fileno()
+
+    def tell(self):
+        return self._trace_file.tell()
+
+    def seek(self, offset):
+        return self._trace_file.seek(offset)
+
+    def truncate(self, offset=None):
+        return self._trace_file.truncate(offset)
+
+    def write(self, value):
+        if self.failure == "partial_write" and not self._failed_once:
+            self._failed_once = True
+            self._trace_file.write(value[: len(value) // 2])
+            raise OSError("partial write failure")
+        if self.failure == "write":
+            raise OSError("write failure")
+        return self._trace_file.write(value)
+
+    def flush(self):
+        if self.failure == "flush" and not self._failed_once:
+            self._failed_once = True
+            raise OSError("flush failure")
+        return self._trace_file.flush()
+
+    def close(self):
+        self._trace_file.close()
+        if self.failure == "close":
+            raise OSError("close failure")
+
+
 class FakeEnv:
     def __init__(self):
         self.num_envs = 2
@@ -435,3 +478,83 @@ def test_exporter_rejects_lifecycle_misuse(tmp_path):
         exporter.capture_reset_snapshot()
         with pytest.raises(RuntimeError, match="once"):
             exporter.capture_reset_snapshot()
+
+
+def test_capture_cleanup_preserves_concurrently_replaced_output_files(tmp_path, monkeypatch):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with exporter:
+        def replace_outputs_then_fail(record):
+            exporter._trace_file.close()
+            exporter.trace_path.unlink()
+            (tmp_path / "trace-inode-guard").write_text("guard\n")
+            exporter.trace_path.write_text("trace replacement\n")
+            exporter.snapshot_path.unlink()
+            (tmp_path / "snapshot-inode-guard").write_text("guard\n")
+            exporter.snapshot_path.write_text("snapshot replacement\n")
+            raise OSError("write failure")
+
+        monkeypatch.setattr(exporter, "_write_trace_record", replace_outputs_then_fail)
+        with pytest.raises(OSError, match="write failure"):
+            exporter.capture_reset_snapshot()
+
+    assert exporter.trace_path.read_text() == "trace replacement\n"
+    assert exporter.snapshot_path.read_text() == "snapshot replacement\n"
+
+
+def test_capture_cleanup_keeps_original_error_when_close_and_unlink_fail(tmp_path, monkeypatch):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    unlink_attempts = []
+    original_unlink_if_owned = runtime_state_exporter._unlink_if_owned
+
+    def fail_trace_unlink(path, identity):
+        unlink_attempts.append(path.name)
+        if path == exporter.trace_path:
+            raise OSError("trace unlink failure")
+        return original_unlink_if_owned(path, identity)
+
+    monkeypatch.setattr(runtime_state_exporter, "_unlink_if_owned", fail_trace_unlink)
+    with exporter:
+        exporter._trace_file = FaultyTraceFile(exporter._trace_file, "write")
+        exporter._trace_file.failure = "write"
+
+        def write_then_close_failure(value):
+            exporter._trace_file.failure = "close"
+            raise OSError("write failure")
+
+        monkeypatch.setattr(exporter._trace_file, "write", write_then_close_failure)
+        with pytest.raises(OSError, match="write failure"):
+            exporter.capture_reset_snapshot()
+
+    assert "contact_trace.jsonl" in unlink_attempts
+    assert "runtime_snapshot.json" in unlink_attempts
+    assert not exporter.snapshot_path.exists()
+
+
+def test_context_exit_preserves_body_exception_when_close_fails(tmp_path):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with exporter:
+            exporter.capture_reset_snapshot()
+            exporter._trace_file = FaultyTraceFile(exporter._trace_file, "close")
+            raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize(
+    ("failure", "error_message"),
+    [("partial_write", "partial write failure"), ("flush", "flush failure")],
+)
+def test_policy_write_failure_rolls_back_and_poison_exporter(tmp_path, failure, error_message):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with exporter:
+        exporter.capture_reset_snapshot()
+        exporter._trace_file = FaultyTraceFile(exporter._trace_file, failure)
+        with pytest.raises(OSError, match=error_message):
+            exporter.record_contact_step(1)
+        with pytest.raises(RuntimeError, match="failed"):
+            exporter.record_contact_step(1)
+
+    trace = [json.loads(line) for line in exporter.trace_path.read_text().splitlines()]
+    assert [record["step"] for record in trace] == [0]

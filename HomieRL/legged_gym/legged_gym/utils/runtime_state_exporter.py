@@ -226,11 +226,31 @@ def _write_json_exclusive_atomic(path, payload):
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
         os.link(temporary_path, path)
+        return _path_identity(path)
     finally:
         try:
             os.unlink(temporary_path)
         except FileNotFoundError:
             pass
+
+
+def _identity(stat_result):
+    return stat_result.st_dev, stat_result.st_ino
+
+
+def _path_identity(path):
+    return _identity(os.lstat(path))
+
+
+def _unlink_if_owned(path, expected_identity):
+    if expected_identity is None:
+        return
+    try:
+        current_identity = _path_identity(path)
+    except FileNotFoundError:
+        return
+    if current_identity == expected_identity:
+        os.unlink(path)
 
 
 class RuntimeStateExporter:
@@ -259,6 +279,9 @@ class RuntimeStateExporter:
         self._trace_file = None
         self._trace_created = False
         self._snapshot_published = False
+        self._trace_identity = None
+        self._snapshot_identity = None
+        self._failed = False
 
     def __enter__(self):
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -267,14 +290,23 @@ class RuntimeStateExporter:
                 raise FileExistsError("output file already exists: %s" % path.name)
         self._trace_file = self.trace_path.open("x", encoding="utf-8")
         self._trace_created = True
+        self._trace_identity = _identity(os.fstat(self._trace_file.fileno()))
         self._entered = True
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self.close()
+        if exc_type is not None:
+            try:
+                self.close()
+            except Exception:
+                pass
+        else:
+            self.close()
         return False
 
     def _require_entered(self):
+        if self._failed:
+            raise RuntimeError("exporter has failed")
         if not self._entered or self._trace_file is None or self._trace_file.closed:
             raise RuntimeError("exporter must be used inside its context")
 
@@ -286,17 +318,21 @@ class RuntimeStateExporter:
         self._trace_file.flush()
 
     def _cleanup_capture_failure(self):
-        self.close()
+        self._failed = True
+        try:
+            self.close()
+        except Exception:
+            pass
         if self._trace_created:
             try:
-                self.trace_path.unlink()
-            except FileNotFoundError:
+                _unlink_if_owned(self.trace_path, self._trace_identity)
+            except Exception:
                 pass
             self._trace_created = False
         if self._snapshot_published:
             try:
-                self.snapshot_path.unlink()
-            except FileNotFoundError:
+                _unlink_if_owned(self.snapshot_path, self._snapshot_identity)
+            except Exception:
                 pass
             self._snapshot_published = False
 
@@ -325,7 +361,9 @@ class RuntimeStateExporter:
                 "reset_state": reset_state,
                 "first_contact": first_contact,
             }
-            _write_json_exclusive_atomic(self.snapshot_path, snapshot)
+            self._snapshot_identity = _write_json_exclusive_atomic(
+                self.snapshot_path, snapshot
+            )
             self._snapshot_published = True
             self._write_trace_record(first_contact)
         except Exception:
@@ -335,6 +373,11 @@ class RuntimeStateExporter:
         self._captured = True
         self._last_step = 0
         return snapshot
+
+    def _rollback_trace(self, offset):
+        self._trace_file.seek(offset)
+        self._trace_file.truncate()
+        self._trace_file.flush()
 
     def record_contact_step(self, step):
         self._require_entered()
@@ -349,11 +392,28 @@ class RuntimeStateExporter:
             phase="policy_step",
             contact_threshold_n=self.contact_threshold_n,
         )
-        self._write_trace_record(record)
+        offset = None
+        try:
+            offset = self._trace_file.tell()
+            self._write_trace_record(record)
+        except Exception:
+            if offset is not None:
+                try:
+                    self._rollback_trace(offset)
+                except Exception:
+                    pass
+            self._failed = True
+            try:
+                self.close()
+            except Exception:
+                pass
+            raise
         self._last_step = step
         return record
 
     def close(self):
-        if self._trace_file is not None and not self._trace_file.closed:
-            self._trace_file.close()
-        self._entered = False
+        try:
+            if self._trace_file is not None and not self._trace_file.closed:
+                self._trace_file.close()
+        finally:
+            self._entered = False
