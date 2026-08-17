@@ -4,6 +4,7 @@ import json
 import math
 import os
 import tempfile
+import fcntl
 from pathlib import Path
 
 
@@ -225,8 +226,9 @@ def _write_json_exclusive_atomic(path, payload):
             temporary_file.write("\n")
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
+            temporary_identity = _identity(os.fstat(temporary_file.fileno()))
         os.link(temporary_path, path)
-        return _path_identity(path)
+        return temporary_identity
     finally:
         try:
             os.unlink(temporary_path)
@@ -282,17 +284,26 @@ class RuntimeStateExporter:
         self._trace_identity = None
         self._snapshot_identity = None
         self._failed = False
+        self._lock_fd = None
 
     def __enter__(self):
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        for path in (self.snapshot_path, self.trace_path):
-            if os.path.lexists(path):
-                raise FileExistsError("output file already exists: %s" % path.name)
-        self._trace_file = self.trace_path.open("x", encoding="utf-8")
-        self._trace_created = True
-        self._trace_identity = _identity(os.fstat(self._trace_file.fileno()))
-        self._entered = True
-        return self
+        try:
+            self._acquire_directory_lock()
+            for path in (self.snapshot_path, self.trace_path):
+                if os.path.lexists(path):
+                    raise FileExistsError("output file already exists: %s" % path.name)
+            self._trace_file = self.trace_path.open("x", encoding="utf-8")
+            self._trace_created = True
+            self._trace_identity = _identity(os.fstat(self._trace_file.fileno()))
+            self._entered = True
+            return self
+        except Exception:
+            try:
+                self._release_directory_lock()
+            except Exception:
+                pass
+            raise
 
     def __exit__(self, exc_type, exc_value, traceback):
         if exc_type is not None:
@@ -310,6 +321,35 @@ class RuntimeStateExporter:
         if not self._entered or self._trace_file is None or self._trace_file.closed:
             raise RuntimeError("exporter must be used inside its context")
 
+    def _acquire_directory_lock(self):
+        descriptor = os.open(str(self.output_dir), os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            os.close(descriptor)
+            raise RuntimeError("output directory is locked") from error
+        except Exception:
+            os.close(descriptor)
+            raise
+        self._lock_fd = descriptor
+
+    def _release_directory_lock(self):
+        descriptor = self._lock_fd
+        self._lock_fd = None
+        if descriptor is None:
+            return
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+    def _close_trace(self):
+        try:
+            if self._trace_file is not None and not self._trace_file.closed:
+                self._trace_file.close()
+        finally:
+            self._entered = False
+
     def _write_trace_record(self, record):
         self._trace_file.write(
             json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -320,7 +360,7 @@ class RuntimeStateExporter:
     def _cleanup_capture_failure(self):
         self._failed = True
         try:
-            self.close()
+            self._close_trace()
         except Exception:
             pass
         if self._trace_created:
@@ -335,6 +375,10 @@ class RuntimeStateExporter:
             except Exception:
                 pass
             self._snapshot_published = False
+        try:
+            self._release_directory_lock()
+        except Exception:
+            pass
 
     def capture_reset_snapshot(self):
         self._require_entered()
@@ -413,7 +457,6 @@ class RuntimeStateExporter:
 
     def close(self):
         try:
-            if self._trace_file is not None and not self._trace_file.closed:
-                self._trace_file.close()
+            self._close_trace()
         finally:
-            self._entered = False
+            self._release_directory_lock()

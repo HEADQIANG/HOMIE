@@ -2,6 +2,7 @@ import json
 import math
 import importlib.util
 import os
+import fcntl
 from pathlib import Path
 
 import pytest
@@ -558,3 +559,77 @@ def test_policy_write_failure_rolls_back_and_poison_exporter(tmp_path, failure, 
 
     trace = [json.loads(line) for line in exporter.trace_path.read_text().splitlines()]
     assert [record["step"] for record in trace] == [0]
+
+
+def test_snapshot_cleanup_uses_identity_from_temporary_file_before_link_returns(
+    tmp_path, monkeypatch
+):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    original_link = runtime_state_exporter.os.link
+
+    def link_then_replace(source, target):
+        original_link(source, target)
+        os.unlink(target)
+        (tmp_path / "snapshot-link-guard").write_text("guard\n")
+        Path(target).write_text("snapshot replacement\n")
+
+    monkeypatch.setattr(runtime_state_exporter.os, "link", link_then_replace)
+    with exporter:
+        monkeypatch.setattr(
+            exporter,
+            "_write_trace_record",
+            lambda record: (_ for _ in ()).throw(OSError("write failure")),
+        )
+        with pytest.raises(OSError, match="write failure"):
+            exporter.capture_reset_snapshot()
+
+    assert exporter.snapshot_path.read_text() == "snapshot replacement\n"
+
+
+def test_exporters_compete_for_an_output_directory_lock(tmp_path):
+    first = RuntimeStateExporter(FakeEnv(), tmp_path)
+    second = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with first:
+        with pytest.raises(RuntimeError, match="locked"):
+            second.__enter__()
+        assert second._lock_fd is None
+
+
+def test_enter_failure_releases_directory_lock(tmp_path):
+    (tmp_path / "runtime_snapshot.json").write_text("existing\n")
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with pytest.raises(FileExistsError, match="runtime_snapshot.json"):
+        exporter.__enter__()
+
+    descriptor = os.open(str(tmp_path), os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+def test_capture_cleanup_keeps_directory_lock_until_owned_unlinks_finish(tmp_path, monkeypatch):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    original_unlink_if_owned = runtime_state_exporter._unlink_if_owned
+    observed_paths = []
+
+    def observe_lock(path, identity):
+        assert exporter._lock_fd is not None
+        observed_paths.append(path.name)
+        return original_unlink_if_owned(path, identity)
+
+    monkeypatch.setattr(runtime_state_exporter, "_unlink_if_owned", observe_lock)
+    with exporter:
+        monkeypatch.setattr(
+            exporter,
+            "_write_trace_record",
+            lambda record: (_ for _ in ()).throw(OSError("write failure")),
+        )
+        with pytest.raises(OSError, match="write failure"):
+            exporter.capture_reset_snapshot()
+
+    assert observed_paths == ["contact_trace.jsonl", "runtime_snapshot.json"]
+    assert exporter._lock_fd is None
