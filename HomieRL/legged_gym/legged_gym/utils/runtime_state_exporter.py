@@ -1,10 +1,11 @@
 """Read and export ELF3 runtime state without importing Isaac Gym types."""
 
+import ctypes
+import fcntl
 import json
 import math
+import numbers
 import os
-import tempfile
-import fcntl
 from pathlib import Path
 
 
@@ -12,6 +13,18 @@ ENV_ID = 0
 SCHEMA_VERSION = 1
 SNAPSHOT_NAME = "runtime_snapshot.json"
 TRACE_NAME = "contact_trace.jsonl"
+AT_EMPTY_PATH = 0x1000
+
+_LIBC = ctypes.CDLL(None, use_errno=True)
+_LINKAT = _LIBC.linkat
+_LINKAT.argtypes = [
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_int,
+]
+_LINKAT.restype = ctypes.c_int
 
 
 def _finite_float(value, field_name):
@@ -70,17 +83,53 @@ def _state_fields(values, field_name):
     }
 
 
+def _runtime_layout(env):
+    num_envs = env.num_envs
+    if (
+        isinstance(num_envs, bool)
+        or not isinstance(num_envs, numbers.Integral)
+        or num_envs <= 0
+    ):
+        raise ValueError("num_envs must be a positive integer")
+    num_envs = int(num_envs)
+
+    frozen_fields = {}
+    for field_name in ("envs", "actor_handles", "body_names", "dof_names"):
+        try:
+            frozen_fields[field_name] = tuple(getattr(env, field_name))
+        except TypeError as error:
+            raise ValueError("%s must be a finite sequence" % field_name) from error
+
+    envs = frozen_fields["envs"]
+    actor_handles = frozen_fields["actor_handles"]
+    body_names = frozen_fields["body_names"]
+    dof_names = frozen_fields["dof_names"]
+
+    for field_name, values in (("envs", envs), ("actor_handles", actor_handles)):
+        if len(values) < num_envs:
+            raise ValueError("%s must contain at least num_envs entries" % field_name)
+
+    for field_name, names in (("body_names", body_names), ("dof_names", dof_names)):
+        if any(not isinstance(name, str) for name in names):
+            raise ValueError("%s must contain strings" % field_name)
+        if len(set(names)) != len(names):
+            raise ValueError("%s must contain unique names" % field_name)
+
+    return num_envs, envs, actor_handles, body_names, dof_names
+
+
 def read_rigid_body_properties(env):
     """Return env 0 rigid-body properties and the corresponding total mass."""
+    _, envs, actor_handles, body_names, _ = _runtime_layout(env)
     properties = env.gym.get_actor_rigid_body_properties(
-        env.envs[ENV_ID], env.actor_handles[ENV_ID]
+        envs[ENV_ID], actor_handles[ENV_ID]
     )
-    if len(env.body_names) != len(properties):
+    if len(body_names) != len(properties):
         raise ValueError("body_names length must match rigid-body property count")
 
     bodies = []
     total_mass = 0.0
-    for name, property_value in zip(env.body_names, properties):
+    for name, property_value in zip(body_names, properties):
         mass = _finite_float(property_value.mass, "mass_kg")
         # Mat33.x/y/z are columns in Isaac Gym/PhysX; emit conventional rows.
         inertia_columns = [
@@ -105,9 +154,9 @@ def read_rigid_body_properties(env):
 
 def read_reset_state(env):
     """Return env 0 root, DOF, and rigid-body state at reset time."""
-    num_envs = int(env.num_envs)
-    num_dofs = len(env.dof_names)
-    num_bodies = len(env.body_names)
+    num_envs, _, _, body_names, dof_names = _runtime_layout(env)
+    num_dofs = len(dof_names)
+    num_bodies = len(body_names)
     _shape(env.root_states, "root_states", (num_envs, 13))
     _shape(env.dof_pos, "dof_pos", (num_envs, num_dofs))
     _shape(env.dof_vel, "dof_vel", (num_envs, num_dofs))
@@ -124,10 +173,10 @@ def read_reset_state(env):
             "position_rad": _finite_float(dof_pos[index], "dof_pos"),
             "velocity_rad_s": _finite_float(dof_vel[index], "dof_vel"),
         }
-        for index, name in enumerate(env.dof_names)
+        for index, name in enumerate(dof_names)
     ]
     rigid_bodies = []
-    for index, name in enumerate(env.body_names):
+    for index, name in enumerate(body_names):
         body = _state_fields(rigid_body_states[index], "rigid_body_states")
         body["name"] = name
         rigid_bodies.append(body)
@@ -151,8 +200,8 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
     if dt <= 0.0:
         raise ValueError("dt must be positive")
 
-    num_envs = int(env.num_envs)
-    num_bodies = len(env.body_names)
+    num_envs, _, _, body_names, _ = _runtime_layout(env)
+    num_bodies = len(body_names)
     feet_indices_shape = tuple(env.feet_indices.shape)
     if len(feet_indices_shape) != 1:
         raise ValueError("feet_indices must be one-dimensional")
@@ -187,7 +236,7 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
     ]
 
     bodies = []
-    for index, name in enumerate(env.body_names):
+    for index, name in enumerate(body_names):
         bodies.append(
             {
                 "name": name,
@@ -200,7 +249,7 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
     reset_occurred = _strict_bool(reset_value, "reset_buf")
     time_s = _finite_float(step * dt, "time_s")
     feet_contact_filt = {
-        env.body_names[body_index]: validated_foot_filter_values[index]
+        body_names[body_index]: validated_foot_filter_values[index]
         for index, body_index in enumerate(validated_indices)
     }
     return {
@@ -213,46 +262,62 @@ def read_contact_state(env, *, step, phase, contact_threshold_n=1.0):
     }
 
 
-def _write_json_exclusive_atomic(path, payload):
-    """Publish JSON without replacing an existing target file."""
-    descriptor, temporary_path = tempfile.mkstemp(
-        prefix=".%s." % path.name,
-        suffix=".tmp",
-        dir=str(path.parent),
-    )
+def _target_exists(directory_fd, target_name):
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
-            json.dump(payload, temporary_file, sort_keys=True, indent=2, allow_nan=False)
-            temporary_file.write("\n")
-            temporary_file.flush()
-            os.fsync(temporary_file.fileno())
-            temporary_identity = _identity(os.fstat(temporary_file.fileno()))
-        os.link(temporary_path, path)
-        return temporary_identity
-    finally:
-        try:
-            os.unlink(temporary_path)
-        except FileNotFoundError:
-            pass
-
-
-def _identity(stat_result):
-    return stat_result.st_dev, stat_result.st_ino
-
-
-def _path_identity(path):
-    return _identity(os.lstat(path))
-
-
-def _unlink_if_owned(path, expected_identity):
-    if expected_identity is None:
-        return
-    try:
-        current_identity = _path_identity(path)
+        os.stat(target_name, dir_fd=directory_fd, follow_symlinks=False)
     except FileNotFoundError:
-        return
-    if current_identity == expected_identity:
-        os.unlink(path)
+        return False
+    return True
+
+
+def _open_unnamed_file(directory_fd, output_context):
+    flags = getattr(os, "O_TMPFILE", None)
+    if flags is None:
+        raise OSError(
+            "O_TMPFILE is unavailable for runtime export directory %s"
+            % output_context
+        )
+    try:
+        return os.open(
+            ".",
+            flags | os.O_RDWR,
+            0o600,
+            dir_fd=directory_fd,
+        )
+    except OSError as error:
+        raise OSError(
+            error.errno,
+            "cannot create unnamed runtime export staging file in %s: %s"
+            % (output_context, error),
+        ) from error
+
+
+def _link_fd_exclusive(source_fd, directory_fd, target_name):
+    result = _LINKAT(
+        source_fd,
+        ctypes.c_char_p(b""),
+        directory_fd,
+        ctypes.c_char_p(os.fsencode(target_name)),
+        AT_EMPTY_PATH,
+    )
+    if result != 0:
+        error_number = ctypes.get_errno()
+        raise OSError(error_number, os.strerror(error_number), target_name)
+
+
+def _release_locked_directory(descriptor):
+    unlock_error = None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    except BaseException as error:
+        unlock_error = error
+    try:
+        os.close(descriptor)
+    except BaseException:
+        if unlock_error is None:
+            raise
+    if unlock_error is not None:
+        raise unlock_error
 
 
 class RuntimeStateExporter:
@@ -279,10 +344,6 @@ class RuntimeStateExporter:
         self._captured = False
         self._last_step = None
         self._trace_file = None
-        self._trace_created = False
-        self._snapshot_published = False
-        self._trace_identity = None
-        self._snapshot_identity = None
         self._failed = False
         self._lock_fd = None
 
@@ -292,38 +353,41 @@ class RuntimeStateExporter:
         if self._entered or self._lock_fd is not None:
             raise RuntimeError("exporter is already active")
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        lock_acquired = False
+        directory_fd = None
+        trace_fd = None
         local_trace_file = None
-        local_trace_created = False
         try:
-            self._acquire_directory_lock()
-            lock_acquired = True
-            for path in (self.snapshot_path, self.trace_path):
-                if os.path.lexists(path):
-                    raise FileExistsError("output file already exists: %s" % path.name)
-            local_trace_file = self.trace_path.open("x", encoding="utf-8")
-            local_trace_created = True
-            local_trace_identity = _identity(os.fstat(local_trace_file.fileno()))
+            directory_fd = self._acquire_directory_lock()
+            for target_name in (SNAPSHOT_NAME, TRACE_NAME):
+                if _target_exists(directory_fd, target_name):
+                    raise FileExistsError(
+                        "output file already exists: %s" % target_name
+                    )
+            trace_fd = _open_unnamed_file(directory_fd, self.output_dir)
+            local_trace_file = os.fdopen(trace_fd, "w+", encoding="utf-8")
+            trace_fd = None
+
+            self._lock_fd = directory_fd
+            directory_fd = None
             self._trace_file = local_trace_file
-            self._trace_created = local_trace_created
-            self._trace_identity = local_trace_identity
+            local_trace_file = None
             self._entered = True
             return self
-        except Exception:
+        except BaseException:
             if local_trace_file is not None:
                 try:
                     local_trace_file.close()
-                except Exception:
+                except BaseException:
                     pass
-            if local_trace_created:
+            if trace_fd is not None:
                 try:
-                    os.unlink(self.trace_path)
-                except Exception:
+                    os.close(trace_fd)
+                except BaseException:
                     pass
-            if lock_acquired:
+            if directory_fd is not None:
                 try:
-                    self._release_directory_lock()
-                except Exception:
+                    _release_locked_directory(directory_fd)
+                except BaseException:
                     pass
             raise
 
@@ -331,7 +395,7 @@ class RuntimeStateExporter:
         if exc_type is not None:
             try:
                 self.close()
-            except Exception:
+            except BaseException:
                 pass
         else:
             self.close()
@@ -344,26 +408,43 @@ class RuntimeStateExporter:
             raise RuntimeError("exporter must be used inside its context")
 
     def _acquire_directory_lock(self):
-        descriptor = os.open(str(self.output_dir), os.O_RDONLY)
+        descriptor = os.open(
+            str(self.output_dir), os.O_RDONLY | os.O_DIRECTORY
+        )
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            os.close(descriptor)
+            try:
+                os.close(descriptor)
+            except BaseException:
+                pass
             raise RuntimeError("output directory is locked") from error
-        except Exception:
-            os.close(descriptor)
+        except BaseException:
+            try:
+                os.close(descriptor)
+            except BaseException:
+                pass
             raise
-        self._lock_fd = descriptor
+        return descriptor
 
     def _release_directory_lock(self):
         descriptor = self._lock_fd
-        self._lock_fd = None
         if descriptor is None:
             return
+        unlock_error = None
         try:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
-        finally:
+        except BaseException as error:
+            unlock_error = error
+        try:
             os.close(descriptor)
+        except BaseException:
+            if unlock_error is not None:
+                raise unlock_error
+            raise
+        self._lock_fd = None
+        if unlock_error is not None:
+            raise unlock_error
 
     def _close_trace(self):
         try:
@@ -383,30 +464,37 @@ class RuntimeStateExporter:
         self._failed = True
         try:
             self._close_trace()
-        except Exception:
+        except BaseException:
             pass
-        if self._trace_created:
-            try:
-                _unlink_if_owned(self.trace_path, self._trace_identity)
-            except Exception:
-                pass
-            self._trace_created = False
-        if self._snapshot_published:
-            try:
-                _unlink_if_owned(self.snapshot_path, self._snapshot_identity)
-            except Exception:
-                pass
-            self._snapshot_published = False
         try:
             self._release_directory_lock()
-        except Exception:
+        except BaseException:
             pass
+
+    def _open_snapshot_file(self):
+        descriptor = _open_unnamed_file(self._lock_fd, self.output_dir)
+        try:
+            return os.fdopen(descriptor, "w+", encoding="utf-8")
+        except BaseException:
+            try:
+                os.close(descriptor)
+            except BaseException:
+                pass
+            raise
+
+    @staticmethod
+    def _write_snapshot_file(snapshot_file, snapshot):
+        json.dump(snapshot, snapshot_file, sort_keys=True, indent=2, allow_nan=False)
+        snapshot_file.write("\n")
+        snapshot_file.flush()
+        os.fsync(snapshot_file.fileno())
 
     def capture_reset_snapshot(self):
         self._require_entered()
         if self._captured:
             raise RuntimeError("reset snapshot can only be captured once")
 
+        snapshot_file = None
         try:
             rigid_body_properties, total_mass_kg = read_rigid_body_properties(self.env)
             reset_state = read_reset_state(self.env)
@@ -427,12 +515,23 @@ class RuntimeStateExporter:
                 "reset_state": reset_state,
                 "first_contact": first_contact,
             }
-            self._snapshot_identity = _write_json_exclusive_atomic(
-                self.snapshot_path, snapshot
-            )
-            self._snapshot_published = True
+            snapshot_file = self._open_snapshot_file()
+            self._write_snapshot_file(snapshot_file, snapshot)
             self._write_trace_record(first_contact)
-        except Exception:
+            _link_fd_exclusive(
+                snapshot_file.fileno(), self._lock_fd, SNAPSHOT_NAME
+            )
+            _link_fd_exclusive(
+                self._trace_file.fileno(), self._lock_fd, TRACE_NAME
+            )
+            snapshot_file.close()
+            snapshot_file = None
+        except BaseException:
+            if snapshot_file is not None:
+                try:
+                    snapshot_file.close()
+                except BaseException:
+                    pass
             self._cleanup_capture_failure()
             raise
 
@@ -462,23 +561,31 @@ class RuntimeStateExporter:
         try:
             offset = self._trace_file.tell()
             self._write_trace_record(record)
-        except Exception:
+        except BaseException:
             if offset is not None:
                 try:
                     self._rollback_trace(offset)
-                except Exception:
+                except BaseException:
                     pass
             self._failed = True
             try:
                 self.close()
-            except Exception:
+            except BaseException:
                 pass
             raise
         self._last_step = step
         return record
 
     def close(self):
+        close_error = None
         try:
             self._close_trace()
-        finally:
+        except BaseException as error:
+            close_error = error
+        try:
             self._release_directory_lock()
+        except BaseException:
+            if close_error is None:
+                raise
+        if close_error is not None:
+            raise close_error

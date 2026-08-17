@@ -6,6 +6,7 @@ import math
 import importlib.util
 import os
 import fcntl
+import errno
 import sys
 import types
 from pathlib import Path
@@ -119,6 +120,10 @@ class FaultyTraceFile:
             self._failed_once = True
             self._trace_file.write(value[: len(value) // 2])
             raise OSError("partial write failure")
+        if self.failure == "keyboard_interrupt" and not self._failed_once:
+            self._failed_once = True
+            self._trace_file.write(value[: len(value) // 2])
+            raise KeyboardInterrupt("interrupted write")
         if self.failure == "write":
             raise OSError("write failure")
         return self._trace_file.write(value)
@@ -786,7 +791,7 @@ def test_reads_only_env_zero_before_copying_each_state_tensor():
 
 def test_uses_num_envs_for_runtime_state_shape_validation():
     env = FakeEnv()
-    env.envs = ["env-zero"]
+    env.envs.append("env-two")
 
     reset_state = read_reset_state(env)
 
@@ -810,6 +815,102 @@ def test_rejects_invalid_runtime_state_inputs(mutate, field_name):
             read_rigid_body_properties(env)
         else:
             read_reset_state(env)
+
+
+def _invoke_runtime_reader(reader_name, env):
+    if reader_name == "properties":
+        return read_rigid_body_properties(env)
+    if reader_name == "reset":
+        return read_reset_state(env)
+    return read_contact_state(env, step=0, phase="post_reset")
+
+
+class ChangingAttributeEnv:
+    def __init__(self, env, field_name, replacement):
+        self._env = env
+        self._field_name = field_name
+        self._replacement = replacement
+        self.read_count = 0
+
+    def __getattr__(self, name):
+        if name == self._field_name:
+            self.read_count += 1
+            if self.read_count > 1:
+                return self._replacement
+        return getattr(self._env, name)
+
+
+@pytest.mark.parametrize("reader_name", ["properties", "reset", "contact"])
+@pytest.mark.parametrize("num_envs", [0, True, 1.5])
+def test_runtime_readers_reject_invalid_num_envs_before_indexing(reader_name, num_envs):
+    env = FakeEnv()
+    env.num_envs = num_envs
+    env.envs = []
+    env.actor_handles = []
+
+    with pytest.raises(ValueError, match="num_envs"):
+        _invoke_runtime_reader(reader_name, env)
+
+    assert env.gym.calls == []
+
+
+@pytest.mark.parametrize("reader_name", ["properties", "reset", "contact"])
+@pytest.mark.parametrize("field_name", ["envs", "actor_handles"])
+def test_runtime_readers_reject_short_environment_handles(reader_name, field_name):
+    env = FakeEnv()
+    setattr(env, field_name, ["only-one"])
+
+    with pytest.raises(ValueError, match=field_name):
+        _invoke_runtime_reader(reader_name, env)
+
+    assert env.gym.calls == []
+
+
+@pytest.mark.parametrize("reader_name", ["properties", "reset", "contact"])
+@pytest.mark.parametrize(
+    ("field_name", "names"),
+    [
+        ("body_names", ["base", "base"]),
+        ("body_names", ["base", 7]),
+        ("dof_names", ["hip", "hip"]),
+        ("dof_names", ["hip", None]),
+    ],
+)
+def test_runtime_readers_reject_non_unique_or_non_string_names(
+    reader_name, field_name, names
+):
+    env = FakeEnv()
+    setattr(env, field_name, names)
+
+    with pytest.raises(ValueError, match=field_name):
+        _invoke_runtime_reader(reader_name, env)
+
+    assert env.gym.calls == []
+
+
+@pytest.mark.parametrize(
+    ("field_name", "replacement", "reader_name"),
+    [
+        ("envs", [], "properties"),
+        ("actor_handles", [], "properties"),
+        ("body_names", ["base", "base"], "properties"),
+        ("dof_names", ["hip", "hip"], "reset"),
+    ],
+)
+def test_runtime_readers_consume_the_same_frozen_layout_they_validate(
+    field_name, replacement, reader_name
+):
+    original_env = FakeEnv()
+    env = ChangingAttributeEnv(original_env, field_name, replacement)
+
+    result = _invoke_runtime_reader(reader_name, env)
+
+    assert env.read_count == 1
+    if reader_name == "properties":
+        assert [body["name"] for body in result[0]] == ["base", "foot"]
+        assert original_env.gym.calls == [("env-zero", "actor-zero")]
+    else:
+        assert [dof["name"] for dof in result["dofs"]] == ["hip", "knee"]
 
 
 def test_contact_record_uses_all_bodies_strict_threshold_and_named_foot_filter():
@@ -947,10 +1048,10 @@ def test_exporter_rejects_skipped_steps_and_closes_trace_when_context_exits_with
 
 
 def test_exporter_cleans_up_when_atomic_snapshot_publish_fails(tmp_path, monkeypatch):
-    def fail_link(source, target):
+    def fail_link(source_fd, directory_fd, target_name):
         raise OSError("link failure")
 
-    monkeypatch.setattr(runtime_state_exporter.os, "link", fail_link)
+    monkeypatch.setattr(runtime_state_exporter, "_link_fd_exclusive", fail_link)
     exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
 
     with exporter:
@@ -959,7 +1060,7 @@ def test_exporter_cleans_up_when_atomic_snapshot_publish_fails(tmp_path, monkeyp
 
     assert not (tmp_path / "runtime_snapshot.json").exists()
     assert not (tmp_path / "contact_trace.jsonl").exists()
-    assert not list(tmp_path.glob(".runtime_snapshot.json.*.tmp"))
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -999,12 +1100,7 @@ def test_capture_cleanup_preserves_concurrently_replaced_output_files(tmp_path, 
 
     with exporter:
         def replace_outputs_then_fail(record):
-            exporter._trace_file.close()
-            exporter.trace_path.unlink()
-            (tmp_path / "trace-inode-guard").write_text("guard\n")
             exporter.trace_path.write_text("trace replacement\n")
-            exporter.snapshot_path.unlink()
-            (tmp_path / "snapshot-inode-guard").write_text("guard\n")
             exporter.snapshot_path.write_text("snapshot replacement\n")
             raise OSError("write failure")
 
@@ -1016,33 +1112,72 @@ def test_capture_cleanup_preserves_concurrently_replaced_output_files(tmp_path, 
     assert exporter.snapshot_path.read_text() == "snapshot replacement\n"
 
 
-def test_capture_cleanup_keeps_original_error_when_close_and_unlink_fail(tmp_path, monkeypatch):
+def test_capture_cleanup_keeps_original_error_when_close_and_unlock_fail(
+    tmp_path, monkeypatch
+):
     exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
-    unlink_attempts = []
-    original_unlink_if_owned = runtime_state_exporter._unlink_if_owned
+    release_attempts = []
+    original_release = exporter._release_directory_lock
 
-    def fail_trace_unlink(path, identity):
-        unlink_attempts.append(path.name)
-        if path == exporter.trace_path:
-            raise OSError("trace unlink failure")
-        return original_unlink_if_owned(path, identity)
+    def fail_release():
+        release_attempts.append(True)
+        if len(release_attempts) == 1:
+            raise OSError("unlock failure")
+        return original_release()
 
-    monkeypatch.setattr(runtime_state_exporter, "_unlink_if_owned", fail_trace_unlink)
     with exporter:
         exporter._trace_file = FaultyTraceFile(exporter._trace_file, "write")
-        exporter._trace_file.failure = "write"
 
         def write_then_close_failure(value):
             exporter._trace_file.failure = "close"
             raise OSError("write failure")
 
         monkeypatch.setattr(exporter._trace_file, "write", write_then_close_failure)
+        monkeypatch.setattr(exporter, "_release_directory_lock", fail_release)
         with pytest.raises(OSError, match="write failure"):
             exporter.capture_reset_snapshot()
 
-    assert "contact_trace.jsonl" in unlink_attempts
-    assert "runtime_snapshot.json" in unlink_attempts
+    assert release_attempts
     assert not exporter.snapshot_path.exists()
+
+
+def test_capture_cleanup_retries_directory_fd_close_after_transient_failure(
+    tmp_path, monkeypatch
+):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    original_close = runtime_state_exporter.os.close
+    failed_once = []
+    directory_fd = None
+
+    def fail_directory_close_once(descriptor):
+        if descriptor == directory_fd and not failed_once:
+            failed_once.append(True)
+            raise OSError("directory close failure")
+        return original_close(descriptor)
+
+    try:
+        with exporter:
+            directory_fd = exporter._lock_fd
+            monkeypatch.setattr(
+                runtime_state_exporter.os, "close", fail_directory_close_once
+            )
+            monkeypatch.setattr(
+                exporter,
+                "_write_trace_record",
+                lambda record: (_ for _ in ()).throw(OSError("write failure")),
+            )
+            with pytest.raises(OSError, match="write failure"):
+                exporter.capture_reset_snapshot()
+
+        assert failed_once == [True]
+        assert exporter._lock_fd is None
+        with pytest.raises(OSError):
+            os.fstat(directory_fd)
+    finally:
+        try:
+            original_close(directory_fd)
+        except (OSError, TypeError):
+            pass
 
 
 def test_context_exit_preserves_body_exception_when_close_fails(tmp_path):
@@ -1053,6 +1188,15 @@ def test_context_exit_preserves_body_exception_when_close_fails(tmp_path):
             exporter.capture_reset_snapshot()
             exporter._trace_file = FaultyTraceFile(exporter._trace_file, "close")
             raise RuntimeError("boom")
+
+
+def test_context_exit_preserves_keyboard_interrupt_when_close_fails(tmp_path):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with pytest.raises(KeyboardInterrupt, match="stop"):
+        with exporter:
+            exporter._trace_file = FaultyTraceFile(exporter._trace_file, "close")
+            raise KeyboardInterrupt("stop")
 
 
 @pytest.mark.parametrize(
@@ -1072,31 +1216,6 @@ def test_policy_write_failure_rolls_back_and_poison_exporter(tmp_path, failure, 
 
     trace = [json.loads(line) for line in exporter.trace_path.read_text().splitlines()]
     assert [record["step"] for record in trace] == [0]
-
-
-def test_snapshot_cleanup_uses_identity_from_temporary_file_before_link_returns(
-    tmp_path, monkeypatch
-):
-    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
-    original_link = runtime_state_exporter.os.link
-
-    def link_then_replace(source, target):
-        original_link(source, target)
-        os.unlink(target)
-        (tmp_path / "snapshot-link-guard").write_text("guard\n")
-        Path(target).write_text("snapshot replacement\n")
-
-    monkeypatch.setattr(runtime_state_exporter.os, "link", link_then_replace)
-    with exporter:
-        monkeypatch.setattr(
-            exporter,
-            "_write_trace_record",
-            lambda record: (_ for _ in ()).throw(OSError("write failure")),
-        )
-        with pytest.raises(OSError, match="write failure"):
-            exporter.capture_reset_snapshot()
-
-    assert exporter.snapshot_path.read_text() == "snapshot replacement\n"
 
 
 def test_exporters_compete_for_an_output_directory_lock(tmp_path):
@@ -1124,18 +1243,21 @@ def test_enter_failure_releases_directory_lock(tmp_path):
         os.close(descriptor)
 
 
-def test_capture_cleanup_keeps_directory_lock_until_owned_unlinks_finish(tmp_path, monkeypatch):
+def test_capture_cleanup_closes_staging_before_releasing_directory_lock(
+    tmp_path, monkeypatch
+):
     exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
-    original_unlink_if_owned = runtime_state_exporter._unlink_if_owned
-    observed_paths = []
+    observed_lock_state = []
 
-    def observe_lock(path, identity):
-        assert exporter._lock_fd is not None
-        observed_paths.append(path.name)
-        return original_unlink_if_owned(path, identity)
-
-    monkeypatch.setattr(runtime_state_exporter, "_unlink_if_owned", observe_lock)
     with exporter:
+        exporter._trace_file = FaultyTraceFile(exporter._trace_file, "write")
+        original_close = exporter._trace_file.close
+
+        def observe_close():
+            observed_lock_state.append(exporter._lock_fd is not None)
+            return original_close()
+
+        monkeypatch.setattr(exporter._trace_file, "close", observe_close)
         monkeypatch.setattr(
             exporter,
             "_write_trace_record",
@@ -1144,7 +1266,7 @@ def test_capture_cleanup_keeps_directory_lock_until_owned_unlinks_finish(tmp_pat
         with pytest.raises(OSError, match="write failure"):
             exporter.capture_reset_snapshot()
 
-    assert observed_paths == ["contact_trace.jsonl", "runtime_snapshot.json"]
+    assert observed_lock_state == [True]
     assert exporter._lock_fd is None
 
 
@@ -1217,31 +1339,190 @@ def test_repeated_enter_preserves_active_lock_and_poisoned_exporter_does_no_io(
         policy_failed.__enter__()
 
 
-def test_enter_fstat_failure_cleans_local_trace_and_releases_its_lock(tmp_path, monkeypatch):
+def test_enter_stages_trace_without_publishing_target(tmp_path):
+    with RuntimeStateExporter(FakeEnv(), tmp_path):
+        assert not (tmp_path / "runtime_snapshot.json").exists()
+        assert not (tmp_path / "contact_trace.jsonl").exists()
+
+
+def test_directory_fd_keeps_exports_together_across_rename_and_recreate(tmp_path):
+    output_dir = tmp_path / "runtime-state"
+    moved_dir = tmp_path / "runtime-state-moved"
+    first = RuntimeStateExporter(FakeEnv(), output_dir)
+
+    with first:
+        os.rename(output_dir, moved_dir)
+        output_dir.mkdir()
+        with RuntimeStateExporter(FakeEnv(), output_dir) as second:
+            first.capture_reset_snapshot()
+            second.capture_reset_snapshot()
+            first.record_contact_step(1)
+            second.record_contact_step(1)
+
+    for directory in (moved_dir, output_dir):
+        snapshot = json.loads((directory / "runtime_snapshot.json").read_text())
+        trace = [
+            json.loads(line)
+            for line in (directory / "contact_trace.jsonl").read_text().splitlines()
+        ]
+        assert snapshot["first_contact"] == trace[0]
+        assert [record["step"] for record in trace] == [0, 1]
+
+
+def test_capture_failure_before_publication_never_unlinks_formal_targets(
+    tmp_path, monkeypatch
+):
     exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
-    original_fstat = runtime_state_exporter.os.fstat
     original_unlink = runtime_state_exporter.os.unlink
-    unlinked_while_locked = []
+    formal_unlinks = []
 
-    def fail_fstat(descriptor):
-        raise OSError("fstat failure")
-
-    def observe_unlink(path, *args, **kwargs):
-        if Path(path) == exporter.trace_path:
-            unlinked_while_locked.append(exporter._lock_fd is not None)
+    def replace_before_formal_unlink(path, *args, **kwargs):
+        if Path(path).name in {"runtime_snapshot.json", "contact_trace.jsonl"}:
+            formal_unlinks.append(Path(path).name)
+            original_unlink(path, *args, **kwargs)
+            Path(path).write_text("foreign replacement\n")
+            original_unlink(path, *args, **kwargs)
+            return
         return original_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(runtime_state_exporter.os, "fstat", fail_fstat)
-    monkeypatch.setattr(runtime_state_exporter.os, "unlink", observe_unlink)
-    with pytest.raises(OSError, match="fstat failure"):
+    monkeypatch.setattr(runtime_state_exporter.os, "unlink", replace_before_formal_unlink)
+    with exporter:
+        monkeypatch.setattr(
+            exporter,
+            "_write_trace_record",
+            lambda record: (_ for _ in ()).throw(OSError("write failure")),
+        )
+        with pytest.raises(OSError, match="write failure"):
+            exporter.capture_reset_snapshot()
+
+    assert formal_unlinks == []
+    assert not (tmp_path / "runtime_snapshot.json").exists()
+    assert not (tmp_path / "contact_trace.jsonl").exists()
+
+
+def test_enter_staging_failure_preserves_concurrent_trace_target(tmp_path, monkeypatch):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    original_open = runtime_state_exporter.os.open
+
+    def fail_after_unnamed_open(path, flags, mode=0o777, *, dir_fd=None):
+        descriptor = original_open(path, flags, mode, dir_fd=dir_fd)
+        if flags & os.O_TMPFILE == os.O_TMPFILE:
+            foreign_fd = original_open(
+                "contact_trace.jsonl",
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+                dir_fd=dir_fd,
+            )
+            os.write(foreign_fd, b'{"foreign":true}\n')
+            os.close(foreign_fd)
+            os.close(descriptor)
+            raise OSError("staging failure")
+        return descriptor
+
+    monkeypatch.setattr(runtime_state_exporter.os, "open", fail_after_unnamed_open)
+    with pytest.raises(OSError, match="staging failure"):
         exporter.__enter__()
 
-    assert exporter._trace_file is None
-    assert exporter._trace_created is False
+    assert json.loads((tmp_path / "contact_trace.jsonl").read_text()) == {
+        "foreign": True
+    }
     assert exporter._lock_fd is None
-    assert not exporter.trace_path.exists()
-    assert unlinked_while_locked == [True]
 
-    monkeypatch.setattr(runtime_state_exporter.os, "fstat", original_fstat)
-    with RuntimeStateExporter(FakeEnv(), tmp_path):
-        pass
+
+def test_unsupported_o_tmpfile_fails_with_output_context_and_no_fallback(
+    tmp_path, monkeypatch
+):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    original_open = runtime_state_exporter.os.open
+
+    def reject_o_tmpfile(path, flags, mode=0o777, *, dir_fd=None):
+        if flags & os.O_TMPFILE == os.O_TMPFILE:
+            raise OSError(errno.EOPNOTSUPP, "operation not supported")
+        return original_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(runtime_state_exporter.os, "open", reject_o_tmpfile)
+    with pytest.raises(OSError, match=str(tmp_path)):
+        exporter.__enter__()
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_first_publication_failure_leaves_no_formal_outputs(tmp_path, monkeypatch):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    def fail_first_link(source_fd, directory_fd, target_name):
+        raise OSError("snapshot link failure")
+
+    monkeypatch.setattr(runtime_state_exporter, "_link_fd_exclusive", fail_first_link)
+    with exporter:
+        with pytest.raises(OSError, match="snapshot link failure"):
+            exporter.capture_reset_snapshot()
+
+    assert not (tmp_path / "runtime_snapshot.json").exists()
+    assert not (tmp_path / "contact_trace.jsonl").exists()
+
+
+def test_second_publication_failure_preserves_snapshot_and_foreign_trace(
+    tmp_path, monkeypatch
+):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    original_link = runtime_state_exporter._link_fd_exclusive
+
+    def fail_trace_link(source_fd, directory_fd, target_name):
+        if target_name == "runtime_snapshot.json":
+            return original_link(source_fd, directory_fd, target_name)
+        foreign_fd = os.open(
+            target_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+            dir_fd=directory_fd,
+        )
+        os.write(foreign_fd, b'{"foreign":true}\n')
+        os.close(foreign_fd)
+        return original_link(source_fd, directory_fd, target_name)
+
+    monkeypatch.setattr(runtime_state_exporter, "_link_fd_exclusive", fail_trace_link)
+    with exporter:
+        with pytest.raises(FileExistsError) as error:
+            exporter.capture_reset_snapshot()
+
+    assert error.value.errno == errno.EEXIST
+    snapshot = json.loads((tmp_path / "runtime_snapshot.json").read_text())
+    foreign_trace = json.loads((tmp_path / "contact_trace.jsonl").read_text())
+    assert snapshot["first_contact"]["step"] == 0
+    assert foreign_trace == {"foreign": True}
+
+
+def test_capture_keyboard_interrupt_poison_closes_staging_without_formal_outputs(
+    tmp_path,
+):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with pytest.raises(KeyboardInterrupt, match="interrupted write"):
+        with exporter:
+            exporter._trace_file = FaultyTraceFile(
+                exporter._trace_file, "keyboard_interrupt"
+            )
+            exporter.capture_reset_snapshot()
+
+    assert exporter._failed is True
+    assert exporter._lock_fd is None
+    assert not (tmp_path / "runtime_snapshot.json").exists()
+    assert not (tmp_path / "contact_trace.jsonl").exists()
+
+
+def test_policy_keyboard_interrupt_rolls_back_and_poison_exporter(tmp_path):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with exporter:
+        exporter.capture_reset_snapshot()
+        exporter._trace_file = FaultyTraceFile(
+            exporter._trace_file, "keyboard_interrupt"
+        )
+        with pytest.raises(KeyboardInterrupt, match="interrupted write"):
+            exporter.record_contact_step(1)
+        with pytest.raises(RuntimeError, match="failed"):
+            exporter.record_contact_step(1)
+
+    trace = [json.loads(line) for line in exporter.trace_path.read_text().splitlines()]
+    assert [record["step"] for record in trace] == [0]
