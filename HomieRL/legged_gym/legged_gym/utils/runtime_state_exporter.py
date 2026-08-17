@@ -287,22 +287,44 @@ class RuntimeStateExporter:
         self._lock_fd = None
 
     def __enter__(self):
+        if self._failed:
+            raise RuntimeError("exporter has failed")
+        if self._entered or self._lock_fd is not None:
+            raise RuntimeError("exporter is already active")
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        lock_acquired = False
+        local_trace_file = None
+        local_trace_created = False
         try:
             self._acquire_directory_lock()
+            lock_acquired = True
             for path in (self.snapshot_path, self.trace_path):
                 if os.path.lexists(path):
                     raise FileExistsError("output file already exists: %s" % path.name)
-            self._trace_file = self.trace_path.open("x", encoding="utf-8")
-            self._trace_created = True
-            self._trace_identity = _identity(os.fstat(self._trace_file.fileno()))
+            local_trace_file = self.trace_path.open("x", encoding="utf-8")
+            local_trace_created = True
+            local_trace_identity = _identity(os.fstat(local_trace_file.fileno()))
+            self._trace_file = local_trace_file
+            self._trace_created = local_trace_created
+            self._trace_identity = local_trace_identity
             self._entered = True
             return self
         except Exception:
-            try:
-                self._release_directory_lock()
-            except Exception:
-                pass
+            if local_trace_file is not None:
+                try:
+                    local_trace_file.close()
+                except Exception:
+                    pass
+            if local_trace_created:
+                try:
+                    os.unlink(self.trace_path)
+                except Exception:
+                    pass
+            if lock_acquired:
+                try:
+                    self._release_directory_lock()
+                except Exception:
+                    pass
             raise
 
     def __exit__(self, exc_type, exc_value, traceback):

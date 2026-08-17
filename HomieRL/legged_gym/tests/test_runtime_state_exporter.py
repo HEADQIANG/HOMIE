@@ -633,3 +633,102 @@ def test_capture_cleanup_keeps_directory_lock_until_owned_unlinks_finish(tmp_pat
 
     assert observed_paths == ["contact_trace.jsonl", "runtime_snapshot.json"]
     assert exporter._lock_fd is None
+
+
+def test_repeated_enter_preserves_active_lock_and_poisoned_exporter_does_no_io(
+    tmp_path, monkeypatch
+):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+
+    with exporter:
+        active_lock_fd = exporter._lock_fd
+        with monkeypatch.context() as no_io:
+            no_io.setattr(
+                runtime_state_exporter.Path,
+                "mkdir",
+                lambda *args, **kwargs: pytest.fail("repeated enter called mkdir"),
+            )
+            no_io.setattr(
+                runtime_state_exporter.Path,
+                "open",
+                lambda *args, **kwargs: pytest.fail("repeated enter opened a file"),
+            )
+            no_io.setattr(
+                exporter,
+                "_acquire_directory_lock",
+                lambda: pytest.fail("repeated enter acquired a lock"),
+            )
+            with pytest.raises(RuntimeError, match="already active"):
+                exporter.__enter__()
+        assert exporter._lock_fd == active_lock_fd
+
+        third = RuntimeStateExporter(FakeEnv(), tmp_path)
+        with pytest.raises(RuntimeError, match="locked"):
+            third.__enter__()
+
+    poisoned = RuntimeStateExporter(FakeEnv(), tmp_path / "poisoned")
+    with poisoned:
+        monkeypatch.setattr(
+            poisoned,
+            "_write_trace_record",
+            lambda record: (_ for _ in ()).throw(OSError("write failure")),
+        )
+        with pytest.raises(OSError, match="write failure"):
+            poisoned.capture_reset_snapshot()
+    with monkeypatch.context() as no_io:
+        no_io.setattr(
+            runtime_state_exporter.Path,
+            "mkdir",
+            lambda *args, **kwargs: pytest.fail("poisoned enter called mkdir"),
+        )
+        no_io.setattr(
+            runtime_state_exporter.Path,
+            "open",
+            lambda *args, **kwargs: pytest.fail("poisoned enter opened a file"),
+        )
+        no_io.setattr(
+            poisoned,
+            "_acquire_directory_lock",
+            lambda: pytest.fail("poisoned enter acquired a lock"),
+        )
+        with pytest.raises(RuntimeError, match="failed"):
+            poisoned.__enter__()
+
+    policy_failed = RuntimeStateExporter(FakeEnv(), tmp_path / "policy-failed")
+    with policy_failed:
+        policy_failed.capture_reset_snapshot()
+        policy_failed._trace_file = FaultyTraceFile(policy_failed._trace_file, "write")
+        with pytest.raises(OSError, match="write failure"):
+            policy_failed.record_contact_step(1)
+    with pytest.raises(RuntimeError, match="failed"):
+        policy_failed.__enter__()
+
+
+def test_enter_fstat_failure_cleans_local_trace_and_releases_its_lock(tmp_path, monkeypatch):
+    exporter = RuntimeStateExporter(FakeEnv(), tmp_path)
+    original_fstat = runtime_state_exporter.os.fstat
+    original_unlink = runtime_state_exporter.os.unlink
+    unlinked_while_locked = []
+
+    def fail_fstat(descriptor):
+        raise OSError("fstat failure")
+
+    def observe_unlink(path, *args, **kwargs):
+        if Path(path) == exporter.trace_path:
+            unlinked_while_locked.append(exporter._lock_fd is not None)
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(runtime_state_exporter.os, "fstat", fail_fstat)
+    monkeypatch.setattr(runtime_state_exporter.os, "unlink", observe_unlink)
+    with pytest.raises(OSError, match="fstat failure"):
+        exporter.__enter__()
+
+    assert exporter._trace_file is None
+    assert exporter._trace_created is False
+    assert exporter._lock_fd is None
+    assert not exporter.trace_path.exists()
+    assert unlinked_while_locked == [True]
+
+    monkeypatch.setattr(runtime_state_exporter.os, "fstat", original_fstat)
+    with RuntimeStateExporter(FakeEnv(), tmp_path):
+        pass
