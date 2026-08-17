@@ -47,8 +47,40 @@ class FakeGym:
         return self.properties
 
 
+class TrackedTensorSlice:
+    def __init__(self, tensor, name, events):
+        self.tensor = tensor
+        self.name = name
+        self.events = events
+
+    def detach(self):
+        self.events.append((self.name, "detach"))
+        return self
+
+    def cpu(self):
+        self.events.append((self.name, "cpu"))
+        return self
+
+    def tolist(self):
+        self.events.append((self.name, "tolist"))
+        return self.tensor.tolist()
+
+
+class TrackedTensor:
+    def __init__(self, tensor, name, events):
+        self.tensor = tensor
+        self.name = name
+        self.events = events
+        self.shape = tensor.shape
+
+    def __getitem__(self, index):
+        self.events.append((self.name, "index", index))
+        return TrackedTensorSlice(self.tensor[index], self.name, self.events)
+
+
 class FakeEnv:
     def __init__(self):
+        self.num_envs = 2
         self.envs = ["env-zero", "env-one"]
         self.actor_handles = ["actor-zero", "actor-one"]
         self.body_names = ["base", "foot"]
@@ -150,6 +182,43 @@ def test_reads_env_zero_runtime_properties_and_reset_state():
             },
         ],
     }
+
+
+def test_reads_only_env_zero_before_copying_each_state_tensor():
+    env = FakeEnv()
+    events = []
+    for name in ("root_states", "dof_pos", "dof_vel", "rigid_body_states"):
+        setattr(env, name, TrackedTensor(getattr(env, name), name, events))
+
+    read_reset_state(env)
+
+    assert events == [
+        ("root_states", "index", 0),
+        ("root_states", "detach"),
+        ("root_states", "cpu"),
+        ("root_states", "tolist"),
+        ("dof_pos", "index", 0),
+        ("dof_pos", "detach"),
+        ("dof_pos", "cpu"),
+        ("dof_pos", "tolist"),
+        ("dof_vel", "index", 0),
+        ("dof_vel", "detach"),
+        ("dof_vel", "cpu"),
+        ("dof_vel", "tolist"),
+        ("rigid_body_states", "index", 0),
+        ("rigid_body_states", "detach"),
+        ("rigid_body_states", "cpu"),
+        ("rigid_body_states", "tolist"),
+    ]
+
+
+def test_uses_num_envs_for_runtime_state_shape_validation():
+    env = FakeEnv()
+    env.envs = ["env-zero"]
+
+    reset_state = read_reset_state(env)
+
+    assert reset_state["base"]["position_world_m"] == [1.0, 2.0, 3.0]
 
 
 @pytest.mark.parametrize(

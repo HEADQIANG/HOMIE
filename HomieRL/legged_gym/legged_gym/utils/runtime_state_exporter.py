@@ -82,7 +82,7 @@ def read_rigid_body_properties(env):
 
 def read_reset_state(env):
     """Return env 0 root, DOF, and rigid-body state at reset time."""
-    num_envs = len(env.envs)
+    num_envs = int(env.num_envs)
     num_dofs = len(env.dof_names)
     num_bodies = len(env.body_names)
     _shape(env.root_states, "root_states", (num_envs, 13))
@@ -90,27 +90,27 @@ def read_reset_state(env):
     _shape(env.dof_vel, "dof_vel", (num_envs, num_dofs))
     _shape(env.rigid_body_states, "rigid_body_states", (num_envs, num_bodies, 13))
 
-    root_states = env.root_states.detach().cpu().tolist()
-    dof_pos = env.dof_pos.detach().cpu().tolist()
-    dof_vel = env.dof_vel.detach().cpu().tolist()
-    rigid_body_states = env.rigid_body_states.detach().cpu().tolist()
+    root_state = env.root_states[ENV_ID].detach().cpu().tolist()
+    dof_pos = env.dof_pos[ENV_ID].detach().cpu().tolist()
+    dof_vel = env.dof_vel[ENV_ID].detach().cpu().tolist()
+    rigid_body_states = env.rigid_body_states[ENV_ID].detach().cpu().tolist()
 
     dofs = [
         {
             "name": name,
-            "position_rad": _finite_float(dof_pos[ENV_ID][index], "dof_pos"),
-            "velocity_rad_s": _finite_float(dof_vel[ENV_ID][index], "dof_vel"),
+            "position_rad": _finite_float(dof_pos[index], "dof_pos"),
+            "velocity_rad_s": _finite_float(dof_vel[index], "dof_vel"),
         }
         for index, name in enumerate(env.dof_names)
     ]
     rigid_bodies = []
     for index, name in enumerate(env.body_names):
-        body = _state_fields(rigid_body_states[ENV_ID][index], "rigid_body_states")
+        body = _state_fields(rigid_body_states[index], "rigid_body_states")
         body["name"] = name
         rigid_bodies.append(body)
 
     return {
-        "base": _state_fields(root_states[ENV_ID], "root_states"),
+        "base": _state_fields(root_state, "root_states"),
         "dofs": dofs,
         "rigid_bodies": rigid_bodies,
     }
